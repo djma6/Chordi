@@ -1,0 +1,116 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", "Vazirmatn", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Vazirmatn", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-persian: "Vazirmatn", "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #050608;
+    background-image:
+      radial-gradient(ellipse 65% 45% at 15% 10%, rgba(34, 255, 136, 0.08), transparent 60%),
+      radial-gradient(ellipse 55% 45% at 85% 20%, rgba(56, 189, 248, 0.07), transparent 60%),
+      radial-gradient(ellipse 50% 45% at 55% 90%, rgba(255, 90, 31, 0.06), transparent 65%);
+    background-attachment: fixed;
+    color: #f8fafc;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Liquid Glass Surfaces */
+.liquid-glass {
+  background: linear-gradient(
+    145deg,
+    rgba(24, 29, 39, 0.62) 0%,
+    rgba(12, 15, 21, 0.72) 100%
+  );
+  backdrop-filter: blur(22px) saturate(155%);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
+    0 12px 32px -12px rgba(0, 0, 0, 0.75);
+}
+
+.liquid-glass-subtle {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.05) 0%,
+    rgba(255, 255, 255, 0.015) 100%
+  );
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Glossy Neon Accents */
+.neon-glow-subtle {
+  box-shadow:
+    0 0 18px rgba(34, 255, 136, 0.34),
+    0 0 4px rgba(34, 255, 136, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.neon-key-glow {
+  box-shadow:
+    0 0 20px rgba(34, 255, 136, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.bass-glow-subtle {
+  box-shadow:
+    0 0 20px rgba(255, 90, 31, 0.55),
+    0 0 6px rgba(255, 90, 31, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.root-glow-subtle {
+  box-shadow:
+    0 0 18px rgba(251, 191, 36, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+/* Minimal dark scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(5, 6, 8, 0.7);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 255, 136, 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

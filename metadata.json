@@ -1,0 +1,6 @@
+{
+  "name": "Nava Studio — Persian Music Theory & Chord Composer",
+  "description": "Cross-platform Tauri 2 + React desktop workbench for Persian Dastgah music theory, microtonal harmony, Camelot/Open Key mixing, Piano & Guitar synthesis, and DAW-ready MIDI composition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
