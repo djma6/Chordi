@@ -1,10 +1,7 @@
 /**
- * Cross-platform Desktop Bridge (Tauri 2 Native IPC + Web API Fallback).
- *
- * When running inside the Tauri 2 Windows/macOS desktop binary, commands dispatch
- * directly to the Rust backend (`midir` hardware MIDI + native filesystem).
- * When running in a standalone browser preview, it cleanly falls back to
- * Web MIDI API, Blob downloads, and localStorage.
+ * Cross-platform Desktop Bridge for Chordi (Tauri 2 Native IPC + Web API Fallback).
+ * Handles hardware MIDI Output, hardware MIDI Input (controllers), Audio Output devices,
+ * native MIDI exports, and user-chosen backup file locations.
  */
 
 export interface MidiOutputPort {
@@ -12,6 +9,28 @@ export interface MidiOutputPort {
   index: number;
   name: string;
   source: 'tauri-midir' | 'web-midi';
+}
+
+export interface MidiInputPort {
+  id: string;
+  index: number;
+  name: string;
+  manufacturer?: string;
+  source: 'tauri-midir' | 'web-midi';
+}
+
+export interface MidiInputMessageEvent {
+  type: 'noteon' | 'noteoff' | 'cc';
+  note?: number;
+  velocity?: number;
+  ccNumber?: number;
+  ccValue?: number;
+  channel: number;
+}
+
+export interface AudioOutputDevice {
+  deviceId: string;
+  label: string;
 }
 
 export interface RuntimeEnvironment {
@@ -27,10 +46,35 @@ interface TauriInternals {
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
+    showSaveFilePicker?: (opts?: {
+      suggestedName?: string;
+      types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+    }) => Promise<{
+      name: string;
+      createWritable: () => Promise<{
+        write: (data: string) => Promise<void>;
+        close: () => Promise<void>;
+      }>;
+    }>;
   }
 }
 
 let activeWebMidiOutput: MIDIOutput | null = null;
+let activeWebMidiInput: MIDIInput | null = null;
+let midiInputHandler: ((ev: MidiInputMessageEvent) => void) | null = null;
+const midiInputSubscribers = new Set<(ev: MidiInputMessageEvent) => void>();
+
+function dispatchMidiInputEvent(ev: MidiInputMessageEvent): void {
+  if (midiInputHandler) midiInputHandler(ev);
+  midiInputSubscribers.forEach((cb) => cb(ev));
+}
+
+export function addMidiInputListener(cb: (ev: MidiInputMessageEvent) => void): () => void {
+  midiInputSubscribers.add(cb);
+  return () => {
+    midiInputSubscribers.delete(cb);
+  };
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__?.invoke);
@@ -89,6 +133,102 @@ export async function listMidiOutputs(): Promise<MidiOutputPort[]> {
   return [];
 }
 
+export async function listMidiInputs(): Promise<MidiInputPort[]> {
+  if (typeof navigator !== 'undefined' && 'requestMIDIAccess' in navigator) {
+    try {
+      const access = await navigator.requestMIDIAccess({ sysex: false });
+      const ports: MidiInputPort[] = [];
+      let idx = 0;
+      access.inputs.forEach((inp) => {
+        ports.push({
+          id: inp.id,
+          index: idx++,
+          name: inp.name || `MIDI Controller ${idx}`,
+          manufacturer: inp.manufacturer || undefined,
+          source: 'web-midi',
+        });
+      });
+      return ports;
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function setMidiInputListener(cb: ((ev: MidiInputMessageEvent) => void) | null): void {
+  midiInputHandler = cb;
+}
+
+export function emitVirtualMidiNote(
+  type: 'noteon' | 'noteoff',
+  note: number,
+  velocity = 96
+): void {
+  midiInputSubscribers.forEach((cb) => cb({ type, note, velocity, channel: 0 }));
+}
+
+export async function connectMidiInput(port: MidiInputPort): Promise<string> {
+  if (activeWebMidiInput) {
+    activeWebMidiInput.onmidimessage = null;
+    activeWebMidiInput = null;
+  }
+
+  if (typeof navigator !== 'undefined' && 'requestMIDIAccess' in navigator) {
+    const access = await navigator.requestMIDIAccess({ sysex: false });
+    const found = access.inputs.get(port.id);
+    if (!found) {
+      throw new Error(`MIDI input "${port.name}" not found`);
+    }
+    found.onmidimessage = (event: MIDIMessageEvent) => {
+      if (!event.data || event.data.length < 2) return;
+      const status = event.data[0];
+      const cmd = status & 0xf0;
+      const channel = status & 0x0f;
+      const data1 = event.data[1];
+      const data2 = event.data.length > 2 ? event.data[2] : 0;
+
+      if (cmd === 0x90 && data2 > 0) {
+        dispatchMidiInputEvent({ type: 'noteon', note: data1, velocity: data2, channel });
+      } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
+        dispatchMidiInputEvent({ type: 'noteoff', note: data1, velocity: 0, channel });
+      } else if (cmd === 0xb0) {
+        dispatchMidiInputEvent({ type: 'cc', ccNumber: data1, ccValue: data2, channel });
+      }
+    };
+    activeWebMidiInput = found;
+    return found.name || port.name;
+  }
+
+  throw new Error('Web MIDI input unavailable in this browser');
+}
+
+export async function disconnectMidiInput(): Promise<void> {
+  if (activeWebMidiInput) {
+    activeWebMidiInput.onmidimessage = null;
+    activeWebMidiInput = null;
+  }
+}
+
+export async function listAudioOutputDevices(): Promise<AudioOutputDevice[]> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+    return [{ deviceId: 'default', label: 'System Default Audio Output' }];
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const outputs = devices.filter((d) => d.kind === 'audiooutput');
+    if (outputs.length === 0) {
+      return [{ deviceId: 'default', label: 'System Default Audio Output' }];
+    }
+    return outputs.map((d, idx) => ({
+      deviceId: d.deviceId || 'default',
+      label: d.label || `Audio Output ${idx + 1}`,
+    }));
+  } catch {
+    return [{ deviceId: 'default', label: 'System Default Audio Output' }];
+  }
+}
+
 export async function connectMidiOutput(port: MidiOutputPort): Promise<string> {
   if (isTauriRuntime() && port.source === 'tauri-midir') {
     return tauriInvoke<string>('connect_midi_output', { portIndex: port.index });
@@ -128,7 +268,10 @@ export async function sendRawMidiBytes(bytes: number[]): Promise<void> {
   }
 }
 
-export async function exportMidiFile(filename: string, bytes: Uint8Array): Promise<{ method: 'tauri' | 'download'; location: string }> {
+export async function exportMidiFile(
+  filename: string,
+  bytes: Uint8Array
+): Promise<{ method: 'tauri' | 'download'; location: string }> {
   const safeName = filename.endsWith('.mid') ? filename : `${filename}.mid`;
 
   if (isTauriRuntime()) {
@@ -146,7 +289,6 @@ export async function exportMidiFile(filename: string, bytes: Uint8Array): Promi
         });
         return { method: 'tauri', location: saved };
       }
-      // Fallback to DAW staging temp folder if dialog was cancelled or unavailable
       const staged = await tauriInvoke<string>('write_temp_midi_for_daw', {
         filename: safeName,
         bytes: Array.from(bytes),
@@ -171,6 +313,70 @@ export async function exportMidiFile(filename: string, bytes: Uint8Array): Promi
   return { method: 'download', location: safeName };
 }
 
+export async function saveBackupFileWithPicker(
+  suggestedName: string,
+  targetPathHint: string,
+  jsonText: string
+): Promise<{ cancelled: boolean; location: string; method: 'tauri' | 'picker' | 'download' }> {
+  const safeName = suggestedName.endsWith('.chordi-backup.json')
+    ? suggestedName
+    : `${suggestedName}.chordi-backup.json`;
+
+  if (isTauriRuntime()) {
+    try {
+      const defaultPath = targetPathHint ? `${targetPathHint.replace(/[\\/]+$/, '')}/${safeName}` : safeName;
+      const selectedPath = await tauriInvoke<string | null>('plugin:dialog|save', {
+        options: {
+          defaultPath,
+          filters: [{ name: 'Chordi Backup', extensions: ['json'] }],
+        },
+      });
+      if (!selectedPath) {
+        return { cancelled: true, location: '', method: 'tauri' };
+      }
+      const bytes = Array.from(new TextEncoder().encode(jsonText));
+      await tauriInvoke<string>('write_midi_file', { path: selectedPath, bytes });
+      return { cancelled: false, location: selectedPath, method: 'tauri' };
+    } catch {
+      // Fall through to browser picker/download
+    }
+  }
+
+  if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: safeName,
+        types: [{ description: 'Chordi Backup (.json)', accept: { 'application/json': ['.json'] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(jsonText);
+      await writable.close();
+      const loc = targetPathHint ? `${targetPathHint}/${handle.name}` : handle.name;
+      return { cancelled: false, location: loc, method: 'picker' };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return { cancelled: true, location: '', method: 'picker' };
+      }
+      // Otherwise fall back to download
+    }
+  }
+
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return {
+    cancelled: false,
+    location: targetPathHint ? `${targetPathHint}/${safeName}` : safeName,
+    method: 'download',
+  };
+}
+
 export async function stageMidiForDawTemp(filename: string, bytes: Uint8Array): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const safeName = filename.endsWith('.mid') ? filename : `${filename}.mid`;
@@ -181,7 +387,7 @@ export async function stageMidiForDawTemp(filename: string, bytes: Uint8Array): 
 }
 
 export function exportJsonProjectDownload(filename: string, jsonText: string): void {
-  const safeName = filename.endsWith('.nava.json') ? filename : `${filename}.nava.json`;
+  const safeName = filename.endsWith('.chordi.json') ? filename : `${filename}.chordi.json`;
   const blob = new Blob([jsonText], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

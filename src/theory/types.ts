@@ -1,5 +1,5 @@
 /**
- * Core domain types for Nava Studio's International & Persian Music Theory Engine.
+ * Core domain types for Chordi's International & Persian Music Theory Engine.
  */
 
 export type TuningSystem = '24tet-vaziri' | 'traditional-farhat' | '12tet-approx';
@@ -231,10 +231,19 @@ export type RhythmPatternId =
   | 'block'
   | 'arp-up'
   | 'arp-down'
+  | 'arp-updown'
+  | 'arp-broken'
+  | 'piano-ballad'
+  | 'house-groove'
+  | 'bossa-nova'
+  | 'jazz-comp'
+  | 'pulsing-8ths'
+  | 'trance-gate'
+  | 'waltz-3-4'
   | 'guitar-strum'
   | 'persian-6-8'
   | 'reng-2-4'
-  | 'house-groove';
+  | 'chahar-mezrab';
 
 export type TimeSignature = '4/4' | '3/4' | '6/8' | '2/4' | '7/8';
 
@@ -299,3 +308,51 @@ export interface MidiNoteEvent {
   channel: number;
   noteLabel: string;
 }
+
+export interface SavedSongProject {
+  id: string;
+  name: string;
+  details: string;
+  bpm: number;
+  swing: number;
+  timeSignature: TimeSignature;
+  scaleId: string | null;
+  rootQuarterStep: number;
+  tuning: TuningSystem;
+  instrument: InstrumentType;
+  bars: ProgressionBar[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AudioDriverMode = 'web-low-latency' | 'asio-desktop' | 'wasapi-exclusive' | 'coreaudio';
+
+export type PianoVoiceMode = 'grand' | 'plucked' | 'electric_warm' | 'pad_infinite';
+
+export interface AudioSettings {
+  driverMode: AudioDriverMode;
+  bufferSize: 64 | 128 | 256 | 512 | 1024;
+  sampleRate: 44100 | 48000 | 96000;
+  outputDeviceId: string;
+  preferredMidiInputId: string;
+  preferredMidiInputName: string;
+  pianoVoice?: PianoVoiceMode;
+}
+
+export type PracticeLevel = 'beginner' | 'intermediate' | 'pro' | 'super';
+
+export interface PracticeScoreBreakdown {
+  level: PracticeLevel;
+  totalScore: number; // 0..100
+  accuracyScore: number; // 0..30
+  speedScore: number; // 0..25
+  streakScore: number; // 0..25
+  precisionScore: number; // 0..20
+  completedChords: number;
+  totalChords: number;
+  bestStreak: number;
+  avgResponseSec: number;
+  songTitle: string;
+  completedAt: string;
+}
+

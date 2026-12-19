@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for Nava Studio (Windows & macOS)",
+  "description": "Default desktop capabilities for Chordi (Windows & macOS)",
   "windows": ["main"],
   "permissions": [
     "core:default",

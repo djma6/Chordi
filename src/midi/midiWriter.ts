@@ -82,7 +82,7 @@ export function encodeMidiFile(options: {
     events,
     bpm,
     timeSignature,
-    trackName = 'Nava Studio Persian Harmony',
+    trackName = 'Chordi Harmony',
     microtonalMode = 'mpe-channels',
   } = options;
 

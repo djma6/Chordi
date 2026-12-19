@@ -1,4 +1,12 @@
 import { buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
+import {
+  GENERATED_PROGRESSION_LIBRARY,
+  buildDiverseReferencePalette,
+  suggestNextChordsLocal,
+  transposeProgressionPreset,
+  type ProgressionPreset,
+  type SuggestedChordOption,
+} from './genreLibrary.ts';
 import type {
   GenreTag,
   MidiNoteEvent,
@@ -8,6 +16,14 @@ import type {
   TimeSignature,
   TuningSystem,
 } from '../theory/types.ts';
+
+export {
+  buildDiverseReferencePalette,
+  suggestNextChordsLocal,
+  transposeProgressionPreset,
+  type ProgressionPreset,
+  type SuggestedChordOption,
+};
 
 export const MIDI_PPQ = 480;
 
@@ -41,288 +57,25 @@ export const ALL_GENRES: GenreTag[] = [
   'Persian Fusion',
 ];
 
-export interface ProgressionPreset {
-  id: string;
-  name: string;
-  scaleId: string;
-  rootQuarterStep: number;
-  bpm: number;
-  timeSignature: TimeSignature;
-  genre: GenreTag;
-  moods: MoodTag[];
-  camelotCode: string;
-  bars: Omit<ProgressionBar, 'id'>[];
-}
-
-export const STARTER_PROGRESSIONS: ProgressionPreset[] = [
-  // Persian Traditional & Fusion
-  {
-    id: 'shur-classic',
-    name: 'Shur Classical Cycle',
-    scaleId: 'shur',
-    rootQuarterStep: 4, // D
-    bpm: 86,
-    timeSignature: '4/4',
-    genre: 'Persian Traditional',
-    moods: ['Emotional', 'Calm', 'Mysterious'],
-    camelotCode: '7A',
-    bars: [
-      { chordSymbol: 'Dm', rootQuarterStep: 4, quality: 'min', beats: 4, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'arp-up', degreeLabel: 'i (Ist)' },
-      { chordSymbol: 'Gm', rootQuarterStep: 14, quality: 'min', beats: 4, inversion: 1, octaveShift: 0, velocity: 88, pattern: 'arp-up', degreeLabel: 'iv (Shahed)' },
-      { chordSymbol: 'Cm', rootQuarterStep: 0, quality: 'min', beats: 4, inversion: 0, octaveShift: 0, velocity: 86, pattern: 'arp-up', degreeLabel: 'vii' },
-      { chordSymbol: 'Dsus2', rootQuarterStep: 4, quality: 'sus2', beats: 4, inversion: 0, octaveShift: 0, velocity: 94, pattern: 'block', degreeLabel: 'i (Cadence)' },
-    ],
-  },
-  {
-    id: 'esfahan-ballad',
-    name: 'Bayat-e Esfahan Poetic Ballad',
-    scaleId: 'bayat-e-esfahan',
-    rootQuarterStep: 0, // C
-    bpm: 78,
-    timeSignature: '6/8',
-    genre: 'Persian Fusion',
-    moods: ['Sad', 'Romantic', 'Emotional'],
-    camelotCode: '5A',
-    bars: [
-      { chordSymbol: 'Cm(add9)', rootQuarterStep: 0, quality: 'madd9', beats: 3, inversion: 0, octaveShift: 0, velocity: 90, pattern: 'persian-6-8', degreeLabel: 'i (Tonic)' },
-      { chordSymbol: 'Fm', rootQuarterStep: 10, quality: 'min', beats: 3, inversion: 1, octaveShift: 0, velocity: 86, pattern: 'persian-6-8', degreeLabel: 'iv' },
-      { chordSymbol: 'A♭½N', rootQuarterStep: 17, quality: 'neutral', beats: 3, inversion: 0, octaveShift: 0, velocity: 88, pattern: 'persian-6-8', degreeLabel: 'viⁿ (Koron)' },
-      { chordSymbol: 'G7', rootQuarterStep: 14, quality: '7', beats: 3, inversion: 1, octaveShift: 0, velocity: 96, pattern: 'persian-6-8', degreeLabel: 'V7 (Leading)' },
-    ],
-  },
-  {
-    id: 'homayun-epic',
-    name: 'Homayun Dramatic Progression',
-    scaleId: 'homayun',
-    rootQuarterStep: 14, // G
-    bpm: 92,
-    timeSignature: '4/4',
-    genre: 'Persian Traditional',
-    moods: ['Epic', 'Mysterious', 'Tense'],
-    camelotCode: '5A',
-    bars: [
-      { chordSymbol: 'G', rootQuarterStep: 14, quality: 'maj', beats: 4, inversion: 0, octaveShift: 0, velocity: 96, pattern: 'guitar-strum', degreeLabel: 'I (Tonic)' },
-      { chordSymbol: 'A♭½(♭½2)', rootQuarterStep: 17, quality: 'koronModal', beats: 4, inversion: 0, octaveShift: 0, velocity: 88, pattern: 'arp-up', degreeLabel: 'iiᵖ (Koron)' },
-      { chordSymbol: 'Cm', rootQuarterStep: 0, quality: 'min', beats: 4, inversion: 1, octaveShift: 0, velocity: 90, pattern: 'guitar-strum', degreeLabel: 'iv (Ist)' },
-      { chordSymbol: 'Gsus4', rootQuarterStep: 14, quality: 'sus4', beats: 4, inversion: 0, octaveShift: 0, velocity: 95, pattern: 'block', degreeLabel: 'I (Resolve)' },
-    ],
-  },
-  {
-    id: 'segah-meditation',
-    name: 'Segah Neutral Meditation',
-    scaleId: 'segah',
-    rootQuarterStep: 7, // E Koron
-    bpm: 72,
-    timeSignature: '3/4',
-    genre: 'Persian Traditional',
-    moods: ['Calm', 'Mysterious', 'Sad'],
-    camelotCode: '9A',
-    bars: [
-      { chordSymbol: 'E♭½N', rootQuarterStep: 7, quality: 'neutral', beats: 3, inversion: 0, octaveShift: 0, velocity: 90, pattern: 'arp-up', degreeLabel: 'iⁿ (Tonic)' },
-      { chordSymbol: 'Gm', rootQuarterStep: 14, quality: 'min', beats: 3, inversion: 1, octaveShift: 0, velocity: 85, pattern: 'arp-up', degreeLabel: 'iii (Zabol)' },
-      { chordSymbol: 'Cm', rootQuarterStep: 0, quality: 'min', beats: 3, inversion: 0, octaveShift: 0, velocity: 88, pattern: 'arp-up', degreeLabel: 'vi (Mokhalef)' },
-      { chordSymbol: 'E♭½N7', rootQuarterStep: 7, quality: 'neutral7', beats: 3, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'block', degreeLabel: 'iⁿ7' },
-    ],
-  },
-
-  // Afro House / Organic House / Deep House / Melodic House / Indie Dance / Techno / Prog / Trance
-  {
-    id: 'afro-house-dorian',
-    name: 'Afro House Sunset Groove',
-    scaleId: 'dorian',
-    rootQuarterStep: 18, // A
-    bpm: 121,
-    timeSignature: '4/4',
-    genre: 'Afro House',
-    moods: ['Energetic', 'Euphoric', 'Mysterious'],
-    camelotCode: '8A',
-    bars: [
-      { chordSymbol: 'Am9', rootQuarterStep: 18, quality: 'm9', beats: 4, inversion: 0, octaveShift: 0, velocity: 96, pattern: 'house-groove', degreeLabel: 'i9' },
-      { chordSymbol: 'G/B', rootQuarterStep: 14, bassQuarterStep: 22, quality: 'maj', beats: 4, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'house-groove', degreeLabel: 'VII/3' },
-      { chordSymbol: 'Dm7', rootQuarterStep: 4, quality: 'm7', beats: 4, inversion: 1, octaveShift: 0, velocity: 94, pattern: 'house-groove', degreeLabel: 'iv7' },
-      { chordSymbol: 'Em7', rootQuarterStep: 8, quality: 'm7', beats: 4, inversion: 1, octaveShift: 0, velocity: 90, pattern: 'house-groove', degreeLabel: 'v7' },
-    ],
-  },
-  {
-    id: 'melodic-house-afterlife',
-    name: 'Melodic House Skyline',
-    scaleId: 'natural-minor',
-    rootQuarterStep: 12, // F#
-    bpm: 124,
-    timeSignature: '4/4',
-    genre: 'Melodic House',
-    moods: ['Emotional', 'Dark', 'Euphoric'],
-    camelotCode: '11A',
-    bars: [
-      { chordSymbol: 'F♯m(add9)', rootQuarterStep: 12, quality: 'madd9', beats: 4, inversion: 0, octaveShift: 0, velocity: 98, pattern: 'arp-up', degreeLabel: 'i(add9)' },
-      { chordSymbol: 'Dmaj7', rootQuarterStep: 4, quality: 'maj7', beats: 4, inversion: 1, octaveShift: 0, velocity: 94, pattern: 'arp-up', degreeLabel: 'VImaj7' },
-      { chordSymbol: 'Aadd9', rootQuarterStep: 18, quality: 'add9', beats: 4, inversion: 1, octaveShift: 0, velocity: 95, pattern: 'arp-up', degreeLabel: 'IIIadd9' },
-      { chordSymbol: 'E6', rootQuarterStep: 8, quality: '6', beats: 4, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'arp-down', degreeLabel: 'VII6' },
-    ],
-  },
-  {
-    id: 'deep-house-velvet',
-    name: 'Deep House Late Night',
-    scaleId: 'natural-minor',
-    rootQuarterStep: 10, // F
-    bpm: 120,
-    timeSignature: '4/4',
-    genre: 'Deep House',
-    moods: ['Calm', 'Romantic', 'Mysterious'],
-    camelotCode: '4A',
-    bars: [
-      { chordSymbol: 'Fm9', rootQuarterStep: 10, quality: 'm9', beats: 4, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'house-groove', degreeLabel: 'i9' },
-      { chordSymbol: 'D♭maj9', rootQuarterStep: 2, quality: 'maj9', beats: 4, inversion: 1, octaveShift: 0, velocity: 88, pattern: 'house-groove', degreeLabel: 'VImaj9' },
-      { chordSymbol: 'B♭m11', rootQuarterStep: 20, quality: 'm11', beats: 4, inversion: 0, octaveShift: 0, velocity: 90, pattern: 'house-groove', degreeLabel: 'iv11' },
-      { chordSymbol: 'Cm7', rootQuarterStep: 0, quality: 'm7', beats: 4, inversion: 1, octaveShift: 0, velocity: 86, pattern: 'house-groove', degreeLabel: 'v7' },
-    ],
-  },
-  {
-    id: 'organic-house-hijaz',
-    name: 'Organic House Desert Mirage',
-    scaleId: 'phrygian-dominant',
-    rootQuarterStep: 8, // E
-    bpm: 118,
-    timeSignature: '4/4',
-    genre: 'Organic House',
-    moods: ['Mysterious', 'Calm', 'Emotional'],
-    camelotCode: '9B',
-    bars: [
-      { chordSymbol: 'Esus2', rootQuarterStep: 8, quality: 'sus2', beats: 4, inversion: 0, octaveShift: 0, velocity: 90, pattern: 'arp-up', degreeLabel: 'Isus2' },
-      { chordSymbol: 'Fmaj7', rootQuarterStep: 10, quality: 'maj7', beats: 4, inversion: 1, octaveShift: 0, velocity: 88, pattern: 'arp-up', degreeLabel: 'bIImaj7' },
-      { chordSymbol: 'Dm7', rootQuarterStep: 4, quality: 'm7', beats: 4, inversion: 0, octaveShift: 0, velocity: 86, pattern: 'arp-down', degreeLabel: 'bvii7' },
-      { chordSymbol: 'E7♭9', rootQuarterStep: 8, quality: '7b9', beats: 4, inversion: 0, octaveShift: 0, velocity: 94, pattern: 'block', degreeLabel: 'I7b9' },
-    ],
-  },
-  {
-    id: 'indie-dance-neon',
-    name: 'Indie Dance Analog Drive',
-    scaleId: 'phrygian',
-    rootQuarterStep: 2, // C# / Db
-    bpm: 123,
-    timeSignature: '4/4',
-    genre: 'Indie Dance',
-    moods: ['Dark', 'Energetic', 'Tense'],
-    camelotCode: '12A',
-    bars: [
-      { chordSymbol: 'C♯m', rootQuarterStep: 2, quality: 'min', beats: 4, inversion: 0, octaveShift: 0, velocity: 100, pattern: 'house-groove', degreeLabel: 'i' },
-      { chordSymbol: 'Dmaj7', rootQuarterStep: 4, quality: 'maj7', beats: 4, inversion: 1, octaveShift: 0, velocity: 95, pattern: 'house-groove', degreeLabel: 'bIImaj7' },
-      { chordSymbol: 'Bm7', rootQuarterStep: 22, quality: 'm7', beats: 4, inversion: 0, octaveShift: 0, velocity: 94, pattern: 'house-groove', degreeLabel: 'vii7' },
-      { chordSymbol: 'C♯5', rootQuarterStep: 2, quality: '5', beats: 4, inversion: 0, octaveShift: -1, velocity: 104, pattern: 'reng-2-4', degreeLabel: 'i5' },
-    ],
-  },
-  {
-    id: 'techno-warehouse',
-    name: 'Peak-Time Techno Tension',
-    scaleId: 'locrian',
-    rootQuarterStep: 14, // G
-    bpm: 134,
-    timeSignature: '4/4',
-    genre: 'Techno',
-    moods: ['Dark', 'Tense', 'Energetic'],
-    camelotCode: '6A',
-    bars: [
-      { chordSymbol: 'G5', rootQuarterStep: 14, quality: '5', beats: 4, inversion: 0, octaveShift: -1, velocity: 112, pattern: 'house-groove', degreeLabel: 'i5' },
-      { chordSymbol: 'A♭maj7♯11', rootQuarterStep: 16, quality: 'maj7#11', beats: 4, inversion: 0, octaveShift: 0, velocity: 98, pattern: 'house-groove', degreeLabel: 'bIImaj7#11' },
-      { chordSymbol: 'G5', rootQuarterStep: 14, quality: '5', beats: 4, inversion: 0, octaveShift: -1, velocity: 110, pattern: 'house-groove', degreeLabel: 'i5' },
-      { chordSymbol: 'Fm7♭5', rootQuarterStep: 10, quality: 'm7b5', beats: 4, inversion: 1, octaveShift: 0, velocity: 102, pattern: 'house-groove', degreeLabel: 'viiø7' },
-    ],
-  },
-  {
-    id: 'prog-house-lydian',
-    name: 'Progressive House Horizon',
-    scaleId: 'lydian',
-    rootQuarterStep: 10, // F
-    bpm: 126,
-    timeSignature: '4/4',
-    genre: 'Progressive House',
-    moods: ['Euphoric', 'Epic', 'Happy'],
-    camelotCode: '7B',
-    bars: [
-      { chordSymbol: 'Fadd9', rootQuarterStep: 10, quality: 'add9', beats: 4, inversion: 0, octaveShift: 0, velocity: 98, pattern: 'house-groove', degreeLabel: 'Iadd9' },
-      { chordSymbol: 'G/F', rootQuarterStep: 14, bassQuarterStep: 10, quality: 'maj', beats: 4, inversion: 0, octaveShift: 0, velocity: 95, pattern: 'house-groove', degreeLabel: 'II/I' },
-      { chordSymbol: 'Am7', rootQuarterStep: 18, quality: 'm7', beats: 4, inversion: 1, octaveShift: 0, velocity: 94, pattern: 'house-groove', degreeLabel: 'iii7' },
-      { chordSymbol: 'Cadd9', rootQuarterStep: 0, quality: 'add9', beats: 4, inversion: 1, octaveShift: 0, velocity: 96, pattern: 'house-groove', degreeLabel: 'Vadd9' },
-    ],
-  },
-  {
-    id: 'trance-uplift',
-    name: 'Uplifting Trance Anthem',
-    scaleId: 'natural-minor',
-    rootQuarterStep: 2, // C#m / Dbm
-    bpm: 138,
-    timeSignature: '4/4',
-    genre: 'Trance',
-    moods: ['Euphoric', 'Epic', 'Energetic'],
-    camelotCode: '12A',
-    bars: [
-      { chordSymbol: 'C♯m', rootQuarterStep: 2, quality: 'min', beats: 4, inversion: 0, octaveShift: 0, velocity: 102, pattern: 'arp-up', degreeLabel: 'i' },
-      { chordSymbol: 'Aadd9', rootQuarterStep: 18, quality: 'add9', beats: 4, inversion: 1, octaveShift: 0, velocity: 100, pattern: 'arp-up', degreeLabel: 'VIadd9' },
-      { chordSymbol: 'E', rootQuarterStep: 8, quality: 'maj', beats: 4, inversion: 2, octaveShift: 0, velocity: 104, pattern: 'arp-up', degreeLabel: 'III' },
-      { chordSymbol: 'Badd9', rootQuarterStep: 22, quality: 'add9', beats: 4, inversion: 1, octaveShift: 0, velocity: 100, pattern: 'arp-up', degreeLabel: 'VIIadd9' },
-    ],
-  },
-  {
-    id: 'pop-golden',
-    name: 'Modern Pop Euphoric Hook',
-    scaleId: 'major',
-    rootQuarterStep: 0, // C
-    bpm: 112,
-    timeSignature: '4/4',
-    genre: 'Pop',
-    moods: ['Happy', 'Romantic', 'Energetic'],
-    camelotCode: '8B',
-    bars: [
-      { chordSymbol: 'Cadd9', rootQuarterStep: 0, quality: 'add9', beats: 4, inversion: 0, octaveShift: 0, velocity: 94, pattern: 'guitar-strum', degreeLabel: 'I' },
-      { chordSymbol: 'G/B', rootQuarterStep: 14, bassQuarterStep: 22, quality: 'maj', beats: 4, inversion: 0, octaveShift: 0, velocity: 90, pattern: 'guitar-strum', degreeLabel: 'V/7' },
-      { chordSymbol: 'Am7', rootQuarterStep: 18, quality: 'm7', beats: 4, inversion: 1, octaveShift: 0, velocity: 92, pattern: 'guitar-strum', degreeLabel: 'vi7' },
-      { chordSymbol: 'Fmaj7', rootQuarterStep: 10, quality: 'maj7', beats: 4, inversion: 0, octaveShift: 0, velocity: 94, pattern: 'guitar-strum', degreeLabel: 'IVmaj7' },
-    ],
-  },
-  {
-    id: 'jazz-ii-v-i',
-    name: 'Jazz Neo-Soul ii–V–I–VI',
-    scaleId: 'dorian',
-    rootQuarterStep: 4, // D
-    bpm: 94,
-    timeSignature: '4/4',
-    genre: 'Jazz',
-    moods: ['Romantic', 'Calm', 'Happy'],
-    camelotCode: '8B',
-    bars: [
-      { chordSymbol: 'Dm9', rootQuarterStep: 4, quality: 'm9', beats: 4, inversion: 0, octaveShift: 0, velocity: 88, pattern: 'block', degreeLabel: 'ii9' },
-      { chordSymbol: 'G13', rootQuarterStep: 14, quality: '13', beats: 4, inversion: 1, octaveShift: 0, velocity: 90, pattern: 'block', degreeLabel: 'V13' },
-      { chordSymbol: 'Cmaj9', rootQuarterStep: 0, quality: 'maj9', beats: 4, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'block', degreeLabel: 'Imaj9' },
-      { chordSymbol: 'A7alt', rootQuarterStep: 18, quality: '7alt', beats: 4, inversion: 1, octaveShift: 0, velocity: 88, pattern: 'block', degreeLabel: 'VI7alt' },
-    ],
-  },
-  {
-    id: 'classical-lament',
-    name: 'Classical Harmonic Minor Cadence',
-    scaleId: 'harmonic-minor',
-    rootQuarterStep: 18, // A
-    bpm: 76,
-    timeSignature: '3/4',
-    genre: 'Classical',
-    moods: ['Sad', 'Epic', 'Emotional'],
-    camelotCode: '8A',
-    bars: [
-      { chordSymbol: 'Am', rootQuarterStep: 18, quality: 'min', beats: 3, inversion: 0, octaveShift: 0, velocity: 92, pattern: 'arp-up', degreeLabel: 'i' },
-      { chordSymbol: 'Dm/F', rootQuarterStep: 4, bassQuarterStep: 10, quality: 'min', beats: 3, inversion: 0, octaveShift: 0, velocity: 88, pattern: 'arp-up', degreeLabel: 'iv6' },
-      { chordSymbol: 'E7♭9', rootQuarterStep: 8, quality: '7b9', beats: 3, inversion: 1, octaveShift: 0, velocity: 96, pattern: 'arp-up', degreeLabel: 'V7b9' },
-      { chordSymbol: 'Am', rootQuarterStep: 18, quality: 'min', beats: 3, inversion: 0, octaveShift: 0, velocity: 94, pattern: 'block', degreeLabel: 'i' },
-    ],
-  },
-];
+export const STARTER_PROGRESSIONS: ProgressionPreset[] = GENERATED_PROGRESSION_LIBRARY;
 
 export const RHYTHM_PATTERNS: Array<{ id: RhythmPatternId; label: string; description: string }> = [
   { id: 'block', label: 'Block Pad', description: 'Sustained full chord across the bar' },
   { id: 'arp-up', label: 'Arp Ascending', description: '8th-note ascending broken chord' },
   { id: 'arp-down', label: 'Arp Descending', description: '8th-note descending broken chord' },
+  { id: 'arp-updown', label: 'Arp Up-Down', description: 'Smooth 8th-note wave ascending & returning' },
+  { id: 'arp-broken', label: 'Alberti Broken', description: 'Classical low-high-mid-high arpeggio pattern' },
+  { id: 'piano-ballad', label: 'Piano Ballad', description: 'Warm left-hand bass + lyrical right-hand pulse' },
   { id: 'house-groove', label: 'House Syncopated', description: 'Deep bass + offbeat chord stabs' },
+  { id: 'bossa-nova', label: 'Bossa Nova', description: 'Warm Latin syncopated clave feel' },
+  { id: 'jazz-comp', label: 'Jazz Comping', description: 'Swung Charleston-style chord comping' },
+  { id: 'pulsing-8ths', label: 'Pulsing 8ths', description: 'Driving pop/rock eighth-note bed' },
+  { id: 'trance-gate', label: 'Trance Gate 16th', description: 'Euphoric gated 16th-note rhythmic chops' },
+  { id: 'waltz-3-4', label: 'Waltz 3/4', description: 'Classic bass-chord-chord dance pulse' },
   { id: 'guitar-strum', label: 'Guitar Strum', description: 'Staggered acoustic down/up strum feel' },
   { id: 'persian-6-8', label: 'Persian 6/8', description: 'Classic Iranian Shish-o-Hasht bass + chord pulse' },
   { id: 'reng-2-4', label: 'Reng 2/4', description: 'Energetic Persian dance rhythm' },
+  { id: 'chahar-mezrab', label: 'Chahar-Mezrab', description: 'Fast hypnotic Iranian rhythmic ostinato' },
 ];
 
 export function filterProgressions(criteria: {
@@ -373,9 +126,29 @@ export function getDefaultBeatsForTimeSig(sig: TimeSignature): number {
   }
 }
 
+/**
+ * Applies musical swing timing to offbeat 8th-note grid positions.
+ * swingPct = 0..75 (0 = straight, 50 = light shuffle, 66 = triplet swing).
+ */
+export function applySwingToTick(tickInBar: number, swingPct: number): number {
+  const clamped = Math.max(0, Math.min(75, swingPct));
+  if (clamped <= 0) return tickInBar;
+  const eighth = MIDI_PPQ / 2;
+  const beatIdx = Math.floor(tickInBar / MIDI_PPQ);
+  const posInBeat = tickInBar - beatIdx * MIDI_PPQ;
+  // Detect offbeat 8th notes (around 240 ticks inside a 480-PPQ quarter note)
+  if (Math.abs(posInBeat - eighth) <= 45) {
+    const maxShift = MIDI_PPQ / 6; // 80 ticks = exact triplet swing at 100%
+    const shift = Math.round((clamped / 75) * maxShift);
+    return tickInBar + shift;
+  }
+  return tickInBar;
+}
+
 export function compileProgressionToMidiEvents(
   bars: ProgressionBar[],
-  tuning: TuningSystem
+  tuning: TuningSystem,
+  swingPct = 0
 ): MidiNoteEvent[] {
   const events: MidiNoteEvent[] = [];
   let currentTick = 0;
@@ -539,10 +312,229 @@ export function compileProgressionToMidiEvents(
           });
         });
       });
+    } else if (bar.pattern === 'arp-updown') {
+      const revInner = voiced.length > 2 ? [...voiced].slice(1, -1).reverse() : [];
+      const seq = [...voiced, ...revInner];
+      const stepTick = MIDI_PPQ / 2;
+      const steps = Math.max(1, Math.floor(barTicks / stepTick));
+      for (let s = 0; s < steps; s++) {
+        const note = seq[s % seq.length];
+        events.push({
+          id: `${bar.id}-arpud-${s}-${currentTick}`,
+          barId: bar.id,
+          midi: note.midi,
+          centOffset: note.centOffset,
+          startTick: currentTick + s * stepTick,
+          durationTick: Math.round(stepTick * 0.94),
+          velocity: Math.max(40, Math.min(127, bar.velocity - (s % 2 === 1 ? 8 : 0))),
+          channel: 0,
+          noteLabel: note.shortName,
+        });
+      }
+    } else if (bar.pattern === 'arp-broken') {
+      // Alberti bass style: low, high, mid, high
+      const low = voiced[0];
+      const high = voiced[voiced.length - 1];
+      const mid = voiced[Math.floor((voiced.length - 1) / 2)] ?? low;
+      const seq = [low, high, mid, high];
+      const stepTick = MIDI_PPQ / 2;
+      const steps = Math.max(1, Math.floor(barTicks / stepTick));
+      for (let s = 0; s < steps; s++) {
+        const note = seq[s % seq.length];
+        events.push({
+          id: `${bar.id}-alberti-${s}-${currentTick}`,
+          barId: bar.id,
+          midi: note.midi,
+          centOffset: note.centOffset,
+          startTick: currentTick + s * stepTick,
+          durationTick: Math.round(stepTick * 0.95),
+          velocity: Math.max(42, Math.min(127, bar.velocity - (s % 4 === 0 ? 0 : 12))),
+          channel: 0,
+          noteLabel: note.shortName,
+        });
+      }
+    } else if (bar.pattern === 'piano-ballad') {
+      // Left-hand sustained octave bass + warm lyrical chord pulses
+      const bass = voiced[0];
+      const upper = voiced.length > 1 ? voiced.slice(1) : voiced;
+      events.push({
+        id: `${bar.id}-bal-bass`,
+        barId: bar.id,
+        midi: Math.max(36, bass.midi - 12),
+        centOffset: bass.centOffset,
+        startTick: currentTick,
+        durationTick: Math.max(180, barTicks - 24),
+        velocity: Math.min(127, bar.velocity + 4),
+        channel: 0,
+        noteLabel: bass.shortName,
+      });
+      const hitTicks = [0, MIDI_PPQ, MIDI_PPQ * 2, MIDI_PPQ * 3].filter((t) => t < barTicks);
+      hitTicks.forEach((off, hIdx) => {
+        upper.forEach((n, nIdx) => {
+          events.push({
+            id: `${bar.id}-bal-${hIdx}-${nIdx}`,
+            barId: bar.id,
+            midi: n.midi,
+            centOffset: n.centOffset,
+            startTick: currentTick + off + (hIdx === 0 ? nIdx * 10 : 0),
+            durationTick: Math.round(MIDI_PPQ * 0.92),
+            velocity: Math.max(42, bar.velocity - (hIdx === 0 ? 6 : 14)),
+            channel: 0,
+            noteLabel: n.shortName,
+          });
+        });
+      });
+    } else if (bar.pattern === 'bossa-nova') {
+      const eighth = MIDI_PPQ / 2;
+      const bass = voiced[0];
+      const upper = voiced.length > 1 ? voiced.slice(1) : voiced;
+      [0, MIDI_PPQ * 2].filter((o) => o < barTicks).forEach((off, idx) => {
+        events.push({
+          id: `${bar.id}-bossa-b-${idx}`,
+          barId: bar.id,
+          midi: Math.max(36, bass.midi - 12),
+          centOffset: bass.centOffset,
+          startTick: currentTick + off,
+          durationTick: eighth * 3,
+          velocity: Math.min(127, bar.velocity + 2),
+          channel: 0,
+          noteLabel: bass.shortName,
+        });
+      });
+      [0, eighth * 3, eighth * 6].filter((o) => o < barTicks).forEach((off, hIdx) => {
+        upper.forEach((n, nIdx) => {
+          events.push({
+            id: `${bar.id}-bossa-c-${hIdx}-${nIdx}`,
+            barId: bar.id,
+            midi: n.midi,
+            centOffset: n.centOffset,
+            startTick: currentTick + off,
+            durationTick: Math.round(eighth * 1.4),
+            velocity: Math.max(44, bar.velocity - (hIdx === 1 ? 4 : 10)),
+            channel: 0,
+            noteLabel: n.shortName,
+          });
+        });
+      });
+    } else if (bar.pattern === 'jazz-comp') {
+      const eighth = MIDI_PPQ / 2;
+      const hits = [
+        { off: 0, dur: eighth * 2.1, v: bar.velocity - 2 },
+        { off: eighth * 3, dur: eighth * 1.4, v: bar.velocity - 12 },
+        { off: eighth * 6, dur: eighth * 1.5, v: bar.velocity - 8 },
+      ].filter((h) => h.off < barTicks);
+      hits.forEach((h, hIdx) => {
+        voiced.forEach((n, nIdx) => {
+          events.push({
+            id: `${bar.id}-jazz-${hIdx}-${nIdx}`,
+            barId: bar.id,
+            midi: n.midi,
+            centOffset: n.centOffset,
+            startTick: currentTick + h.off + nIdx * 6,
+            durationTick: Math.round(h.dur),
+            velocity: Math.max(42, Math.min(127, h.v)),
+            channel: 0,
+            noteLabel: n.shortName,
+          });
+        });
+      });
+    } else if (bar.pattern === 'pulsing-8ths') {
+      const eighth = MIDI_PPQ / 2;
+      const steps = Math.max(1, Math.floor(barTicks / eighth));
+      for (let s = 0; s < steps; s++) {
+        voiced.forEach((n, nIdx) => {
+          events.push({
+            id: `${bar.id}-p8-${s}-${nIdx}`,
+            barId: bar.id,
+            midi: n.midi,
+            centOffset: n.centOffset,
+            startTick: currentTick + s * eighth,
+            durationTick: Math.round(eighth * 0.72),
+            velocity: Math.max(42, Math.min(127, bar.velocity - (s % 2 === 0 ? 0 : 14))),
+            channel: 0,
+            noteLabel: n.shortName,
+          });
+        });
+      }
+    } else if (bar.pattern === 'trance-gate') {
+      const sixteenth = MIDI_PPQ / 4;
+      const gatePattern = [1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0];
+      const steps = Math.max(1, Math.floor(barTicks / sixteenth));
+      for (let s = 0; s < steps; s++) {
+        if (!gatePattern[s % gatePattern.length]) continue;
+        voiced.forEach((n, nIdx) => {
+          events.push({
+            id: `${bar.id}-tg-${s}-${nIdx}`,
+            barId: bar.id,
+            midi: n.midi,
+            centOffset: n.centOffset,
+            startTick: currentTick + s * sixteenth,
+            durationTick: Math.round(sixteenth * 0.65),
+            velocity: Math.max(48, Math.min(127, bar.velocity + (s % 4 === 0 ? 8 : -6))),
+            channel: 0,
+            noteLabel: n.shortName,
+          });
+        });
+      }
+    } else if (bar.pattern === 'waltz-3-4') {
+      const bass = voiced[0];
+      const upper = voiced.length > 1 ? voiced.slice(1) : voiced;
+      const beatCount = Math.max(1, Math.floor(barTicks / MIDI_PPQ));
+      for (let bIdx = 0; bIdx < beatCount; bIdx++) {
+        const isDownbeat = bIdx % 3 === 0;
+        const subset = isDownbeat ? [bass] : upper;
+        subset.forEach((n, nIdx) => {
+          events.push({
+            id: `${bar.id}-wlz-${bIdx}-${nIdx}`,
+            barId: bar.id,
+            midi: isDownbeat ? Math.max(36, n.midi - 12) : n.midi,
+            centOffset: n.centOffset,
+            startTick: currentTick + bIdx * MIDI_PPQ,
+            durationTick: Math.round(MIDI_PPQ * 0.85),
+            velocity: Math.max(44, Math.min(127, isDownbeat ? bar.velocity + 6 : bar.velocity - 14)),
+            channel: 0,
+            noteLabel: n.shortName,
+          });
+        });
+      }
+    } else if (bar.pattern === 'chahar-mezrab') {
+      const sixteenth = MIDI_PPQ / 4;
+      const steps = Math.max(1, Math.floor(barTicks / sixteenth));
+      const rootNote = voiced[0];
+      for (let s = 0; s < steps; s++) {
+        const isPedal = s % 2 === 1;
+        const note = isPedal ? rootNote : voiced[(Math.floor(s / 2)) % voiced.length];
+        events.push({
+          id: `${bar.id}-cm-${s}`,
+          barId: bar.id,
+          midi: note.midi,
+          centOffset: note.centOffset,
+          startTick: currentTick + s * sixteenth,
+          durationTick: Math.round(sixteenth * 0.84),
+          velocity: Math.max(44, Math.min(127, isPedal ? bar.velocity - 18 : bar.velocity + 6)),
+          channel: 0,
+          noteLabel: note.shortName,
+        });
+      }
     }
 
     currentTick += barTicks;
   });
+
+  if (swingPct > 0) {
+    // Re-apply subtle musical swing to offbeat 8th-note positions
+    const barStarts = new Map<string, number>();
+    let c = 0;
+    bars.forEach((b) => {
+      barStarts.set(b.id, c);
+      c += Math.max(MIDI_PPQ / 2, Math.round(b.beats * MIDI_PPQ));
+    });
+    for (const ev of events) {
+      const start = barStarts.get(ev.barId) ?? 0;
+      const rel = ev.startTick - start;
+      ev.startTick = start + applySwingToTick(rel, swingPct);
+    }
+  }
 
   return events.sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
 }

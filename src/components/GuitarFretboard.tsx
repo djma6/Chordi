@@ -9,6 +9,7 @@ import type {
   TuningSystem,
 } from '../theory/types.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
+import { useLanguage } from '../i18n/translations.tsx';
 
 interface GuitarFretboardProps {
   degrees: ResolvedScaleDegree[];
@@ -28,6 +29,7 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
   activeChordLabel,
   tuningSystem,
 }) => {
+  const { t, lang } = useLanguage();
   const [guitarTuning, setGuitarTuning] = useState<GuitarTuningId>('standard');
   const [voicingIndex, setVoicingIndex] = useState<number>(0);
   const [showScaleOverlay, setShowScaleOverlay] = useState<boolean>(true);
@@ -62,8 +64,8 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
     <div className="liquid-glass rounded-2xl p-4">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div className="flex items-center gap-3 flex-wrap">
-          <h3 className="text-sm font-semibold text-slate-100">6-String Fretboard</h3>
-          <span className="text-xs font-mono text-[#22FF88] font-semibold">
+          <h3 className="text-sm font-semibold text-slate-100">{t.fretboardTitle}</h3>
+          <span className="text-xs font-mono text-[#0284C7] dark:text-[#38BDF8] font-semibold" dir="ltr">
             {activeChordLabel}
           </span>
           <span className="text-xs text-slate-400">{tuningSpec.description}</span>
@@ -71,7 +73,7 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="Guitar Tuning"
+            aria-label={t.fretboardTitle}
             value={guitarTuning}
             onChange={(e) => {
               setGuitarTuning(e.target.value as GuitarTuningId);
@@ -79,9 +81,9 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
             }}
             className="bg-black/45 border border-white/12 text-slate-100 text-xs rounded-lg px-2.5 py-1.5 backdrop-blur-md"
           >
-            {Object.values(GUITAR_TUNINGS).map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
+            {Object.values(GUITAR_TUNINGS).map((gt) => (
+              <option key={gt.id} value={gt.id}>
+                {gt.name}
               </option>
             ))}
           </select>
@@ -95,11 +97,11 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
                   onClick={() => setVoicingIndex(idx)}
                   className={`px-2 py-1 text-xs rounded-md transition-all ${
                     idx === voicingIndex % voicings.length
-                      ? 'bg-[#22FF88]/20 text-[#22FF88] font-medium shadow-[0_0_10px_rgba(34,255,136,0.2)]'
+                      ? 'bg-[#0EA5E9]/20 text-[#0284C7] dark:text-[#38BDF8] font-medium shadow-[0_0_10px_rgba(56,189,248,0.2)]'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Pos {idx + 1}
+                  {lang === 'fa' ? `حالت ${idx + 1}` : `Pos ${idx + 1}`}
                 </button>
               ))}
             </div>
@@ -110,35 +112,35 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
             onClick={() => setShowScaleOverlay((s) => !s)}
             className={`px-2.5 py-1 text-xs rounded-lg border transition-all ${
               showScaleOverlay
-                ? 'bg-[#22FF88]/15 border-[#22FF88]/60 text-[#22FF88] shadow-[0_0_10px_rgba(34,255,136,0.18)]'
+                ? 'bg-[#0EA5E9]/15 border-[#38BDF8]/60 text-[#0284C7] dark:text-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.18)]'
                 : 'bg-black/40 border-white/12 text-slate-300'
             }`}
           >
-            Scale Tones
+            {t.scaleTonesBtn}
           </button>
 
           <button
             type="button"
             onClick={handleStrumChord}
             disabled={!activeVoicing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#22FF88] hover:bg-[#52FFA2] disabled:opacity-40 text-[#050608] text-xs font-semibold transition-all neon-glow-subtle whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0EA5E9] hover:brightness-110 disabled:opacity-40 text-white text-xs font-semibold transition-all neon-glow-subtle whitespace-nowrap"
           >
             <Volume2 className="w-3.5 h-3.5" />
-            Strum
+            {t.strum}
           </button>
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto" dir="ltr">
         <div className="min-w-[760px] liquid-glass-subtle rounded-xl p-3">
           <div className="grid grid-cols-[56px_repeat(13,minmax(0,1fr))] items-center mb-1.5 text-[11px] font-mono tabular-nums text-slate-500">
-            <div className="text-center">Str</div>
+            <div className="text-center">{t.strCol}</div>
             {Array.from({ length: FRET_COUNT + 1 }, (_, fret) => (
               <div
                 key={fret}
-                className={`text-center ${INLAY_FRETS.has(fret) ? 'text-[#22FF88]/90 font-semibold' : ''}`}
+                className={`text-center ${INLAY_FRETS.has(fret) ? 'text-[#0284C7] dark:text-[#38BDF8]/90 font-semibold' : ''}`}
               >
-                {fret === 0 ? 'Open' : fret}
+                {fret === 0 ? t.openFret : fret}
               </div>
             ))}
           </div>
@@ -163,7 +165,7 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
                         assignedFret === null
                           ? 'text-slate-600'
                           : assignedFret === 0
-                          ? 'text-[#22FF88] font-bold'
+                          ? 'text-[#0284C7] dark:text-[#38BDF8] font-bold'
                           : 'text-slate-500'
                       }
                     >
@@ -198,7 +200,7 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
                             className={`relative z-10 w-6 h-6 rounded-full font-mono text-[10px] font-bold flex items-center justify-center ${
                               isBassString
                                 ? 'bg-gradient-to-b from-[#FF7A45] to-[#FF4A0A] text-white bass-glow-subtle'
-                                : 'bg-gradient-to-b from-[#66FFAE] to-[#22FF88] text-[#050608] neon-glow-subtle'
+                                : 'bg-gradient-to-b from-[#38BDF8] to-[#EC4899] text-white neon-glow-subtle'
                             }`}
                           >
                             {isBassString ? 'B' : hasMicro ? `${scaleDeg?.shortName ?? '♪'}*` : scaleDeg?.shortName.slice(0, 2) ?? '●'}
@@ -209,7 +211,7 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
                               scaleDeg.role === 'tonic-ist'
                                 ? 'bg-[#FF5A1F]/25 border-[#FF5A1F] text-[#FF946E]'
                                 : scaleDeg.role === 'shahed'
-                                ? 'bg-[#22FF88]/20 border-[#22FF88]/70 text-[#22FF88]'
+                                ? 'bg-[#0EA5E9]/20 border-[#38BDF8]/70 text-[#0284C7] dark:text-[#38BDF8]'
                                 : 'bg-black/50 border-white/20 text-slate-200'
                             }`}
                           >
@@ -228,12 +230,12 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
 
       {activeVoicing && (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 font-mono tabular-nums">
-          <span>
-            Frets (6→1): {activeVoicing.frets.map((f) => (f === null ? 'X' : f)).join(' · ')}
+          <span dir="ltr">
+            {t.fretsPrefix} {activeVoicing.frets.map((f) => (f === null ? 'X' : f)).join(' · ')}
           </span>
           {activeVoicing.stringCentOffsets.some((c) => Math.abs(c) >= 1) && (
-            <span className="text-[#22FF88]">
-              * Microtonal Koron/Sori strings use quarter-tone bend/synthesis ({activeVoicing.stringCentOffsets.filter((c) => c !== 0)[0]}¢)
+            <span className="text-[#0284C7] dark:text-[#38BDF8]">
+              * {t.microGuitarNote} ({activeVoicing.stringCentOffsets.filter((c) => c !== 0)[0]}¢)
             </span>
           )}
         </div>

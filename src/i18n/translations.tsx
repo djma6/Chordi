@@ -1,0 +1,552 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type {
+  ChordCategoryGroup,
+  DegreeRole,
+  GenreTag,
+  MoodTag,
+  RhythmPatternId,
+  ScaleTreeGroup,
+  TuningSystem,
+} from '../theory/types.ts';
+
+export type AppLanguage = 'fa' | 'en';
+
+const LANG_STORAGE_KEY = 'nava_studio_lang_v1';
+
+export const MOOD_LABELS_FA: Record<MoodTag, string> = {
+  Happy: 'شاد',
+  Sad: 'غمگین',
+  Dark: 'تاریک',
+  Emotional: 'احساسی',
+  Romantic: 'عاشقانه',
+  Energetic: 'پرانرژی',
+  Euphoric: 'پرشور و اوج',
+  Calm: 'آرام',
+  Mysterious: 'مرموز',
+  Epic: 'حماسی',
+  Tense: 'پرتنش',
+};
+
+export const GENRE_LABELS_FA: Record<GenreTag, string> = {
+  'Afro House': 'افرو هاوس',
+  'Melodic House': 'ملودیک هاوس',
+  'Deep House': 'دیپ هاوس',
+  'Organic House': 'ارگانیک هاوس',
+  'Indie Dance': 'ایندی دنس',
+  Techno: 'تکنو',
+  'Progressive House': 'پراگرسیو هاوس',
+  Trance: 'ترنس',
+  Pop: 'پاپ',
+  Jazz: 'جز',
+  Classical: 'کلاسیک',
+  'Persian Traditional': 'سنتی ایرانی',
+  'Persian Fusion': 'تلفیقی ایرانی',
+};
+
+export const SCALE_GROUP_LABELS: Record<AppLanguage, Record<ScaleTreeGroup, string>> = {
+  fa: {
+    major: 'ماژور',
+    minor: 'مینور (طبیعی / هارمونیک / ملودیک)',
+    'pentatonic-blues': 'پنتاتونیک و بلوز',
+    'church-modes': 'مدهای کلیسایی',
+    'harmonic-melodic-modes': 'مدهای هارمونیک و ملودیک',
+    'jazz-symmetric': 'جز، بی‌باپ و متقارن',
+    iranian: 'دستگاه‌ها و آوازهای ایرانی',
+    arabic: 'مقام‌های عربی',
+    world: 'گام‌های ملل و خاص',
+  },
+  en: {
+    major: 'Major',
+    minor: 'Minor (Nat / Harm / Mel)',
+    'pentatonic-blues': 'Pentatonic & Blues',
+    'church-modes': 'Church Modes',
+    'harmonic-melodic-modes': 'Harmonic & Melodic Modes',
+    'jazz-symmetric': 'Jazz, Bebop & Symmetric',
+    iranian: 'Iranian Dastgahs & Avazes',
+    arabic: 'Arabic Maqamat',
+    world: 'World & Exotic',
+  },
+};
+
+export const CHORD_GROUP_LABELS: Record<AppLanguage, Record<ChordCategoryGroup, string>> = {
+  fa: {
+    triads: 'سه‌صدایی و باز',
+    seventh: 'آکوردهای هفتم',
+    'ninth-extended': 'نهم و گسترده',
+    altered: 'آلتره و جاز',
+    'persian-microtonal': 'ایرانی و ربع‌پرده',
+  },
+  en: {
+    triads: 'Triads & Open',
+    seventh: '7th Chords',
+    'ninth-extended': '9th & Extended',
+    altered: 'Altered & Jazz',
+    'persian-microtonal': 'Persian & Microtonal',
+  },
+};
+
+export const TUNING_OPTIONS_I18N: Record<
+  AppLanguage,
+  Record<TuningSystem, { label: string; detail: string }>
+> = {
+  fa: {
+    '24tet-vaziri': { label: 'ربع‌پرده ۲۴ پرده‌ای (وزیری)', detail: 'فواصل دقیق ۵۰ سنتی کرن و سری' },
+    'traditional-farhat': { label: 'وزیری - فرهت (آکوستیک)', detail: 'فواصل اصیل ردیف موسیقی ایرانی' },
+    '12tet-approx': { label: 'استاندارد ۱۲ پرده‌ای', detail: 'کوک جهانی و ایمن برای سازهای کلیدی' },
+  },
+  en: {
+    '24tet-vaziri': { label: '24-TET', detail: 'Exact 50¢ quarter-tones' },
+    'traditional-farhat': { label: 'Vaziri-Farhat', detail: 'Iranian Radif acoustic intervals' },
+    '12tet-approx': { label: 'Acoustic 12-TET Safe', detail: 'Standard 12-tone MIDI pitch' },
+  },
+};
+
+export const RHYTHM_PATTERN_LABELS_FA: Record<
+  RhythmPatternId,
+  { label: string; description: string }
+> = {
+  block: { label: 'آکورد کشیده', description: 'نگه‌داشتن کامل آکورد در طول میزان' },
+  'arp-up': { label: 'آرپژ بالارونده', description: 'آرپژ چنگ صعودی نت‌های آکورد' },
+  'arp-down': { label: 'آرپژ پایین‌رونده', description: 'آرپژ چنگ نزولی نت‌های آکورد' },
+  'arp-updown': { label: 'آرپژ رفت‌وبرگشتی', description: 'آرپژ نرم صعودی و نزولی موجی' },
+  'arp-broken': { label: 'آرپژ آلبرتی کلاسیک', description: 'الگوی بم-زیر-میانی-زیر پیانو کلاسیک' },
+  'piano-ballad': { label: 'بالاد پیانو', description: 'بیس عمیق کشیده همراه با ضرب‌های لطیف دست راست' },
+  'house-groove': { label: 'ریتم هاوس سنکوپ‌دار', description: 'بیس کوبنده همراه با ضربه‌های سنکوپ آکورد' },
+  'bossa-nova': { label: 'بوسانووا', description: 'ریتم گرم و سنکوپ‌دار لاتین و جاز' },
+  'jazz-comp': { label: 'همراهی جاز', description: 'ضربه‌گذاری سووینگ و آزاد جاز' },
+  'pulsing-8ths': { label: 'پالس چنگ (پاپ و راک)', description: 'ضربه‌های منظم چنگ پرانرژی' },
+  'trance-gate': { label: 'برش ریتمیک ترنس', description: 'برش‌های ریتمیک پرانرژی موسیقی الکترونیک' },
+  'waltz-3-4': { label: 'والس ۳/۴', description: 'الگوی کلاسیک بیس-آکورد-آکورد' },
+  'guitar-strum': { label: 'استرام گیتار', description: 'ضربه آکوستیک رفت و برگشت سیم‌ها' },
+  'persian-6-8': { label: 'ریتم ایرانی ۶/۸', description: 'ضرب شش‌وهشت کلاسیک با بیس و آکورد' },
+  'reng-2-4': { label: 'رنگ ۲/۴', description: 'ریتم پرانرژی رقص ایرانی ۲/۴' },
+  'chahar-mezrab': { label: 'چهارمضراب ایرانی', description: 'الگوی پرشتاب و واخوان‌دار موسیقی ایرانی' },
+};
+
+export const ROLE_LABELS_FA: Record<DegreeRole, string> = {
+  'tonic-ist': 'نوت ریشه / ایست',
+  shahed: 'شاهد',
+  ist: 'ایست',
+  moteghayyer: 'متغیر',
+  leading: 'نت محسوس',
+  degree: 'درجه گام',
+};
+
+export const TEXT = {
+  fa: {
+    appName: 'کوردی',
+    navTheory: 'تئوری',
+    navScales: 'گام‌ها',
+    navCamelot: 'چرخه میکس',
+    navProgression: 'پروگرشن',
+    navLibrary: 'کتابخانه من',
+    navLive: 'نوازندگی و تمرین',
+    navMidi: 'استودیو',
+    navAnalyze: 'آنالیز',
+    navTutorial: 'آموزش',
+    settingsBtn: 'تنظیمات',
+    swingLabel: 'سووینگ',
+    exportMidi: 'خروجی میدی',
+    tuningSystem: 'سیستم کوک',
+    libraryMenu: 'فهرست گام‌ها',
+    noScale: 'آزاد (بدون گام)',
+    chordPrefix: 'آکورد',
+    piano: 'پیانو',
+    guitar: 'گیتار',
+    pianoAndGuitar: 'پیانو + گیتار',
+    play: 'پخش',
+    stop: 'توقف',
+    bpm: 'سرعت',
+    save: 'ذخیره',
+    open: 'بازکردن',
+    masterVolume: 'صدای اصلی',
+    instrumentStage: 'صحنه ساز تعاملی',
+    switchLangLabel: 'انگلیسی',
+    switchLangTitle: 'تغییر زبان به انگلیسی',
+    // Tree drawer
+    treeTitle: 'فهرست گام‌ها و آکوردها',
+    clearScale: 'حذف گام',
+    searchLibraryPlaceholder: 'جستجوی گام، آکورد، حال‌وهوا...',
+    treeScales: 'تئوری موسیقی · گام‌ها',
+    treeChords: 'آکوردها',
+    treeMood: 'حس و حال',
+    treeGenre: 'سبک موسیقی',
+    // Scale Explorer
+    noScaleTitle: 'گام یا دستگاهی انتخاب نشده است',
+    noScaleDescScaleTab:
+      'یک گام بین‌المللی، مد یا دستگاه ایرانی را از فهرست گام‌ها یا گزینه‌های سریع زیر انتخاب کنید تا نت‌های آن روی کلاویه‌ها نمایش داده شود.',
+    noScaleDescTheoryTab:
+      'محیط کار در حالت آزاد (استاندارد) قرار دارد. برای مشاهده هارمونی درجات گام، از فهرست گام‌ها یک گام یا دستگاه انتخاب کنید.',
+    openLibraryBtn: 'بازکردن فهرست گام‌ها',
+    quickLoad: 'انتخاب سریع:',
+    keyLabel: 'کلید',
+    playScale: 'پخش گام',
+    clear: 'پاک کردن',
+    visualScaleKeyboard: 'نمایش تصویری گام روی کلاویه‌ها',
+    rootTonicLegend: 'نوت ریشه',
+    scaleNotesLegend: 'نت‌های گام',
+    rootBadge: 'ریشه',
+    degCol: 'درجه',
+    noteCol: 'نت (مترادف)',
+    persianCol: 'نام فارسی',
+    centsCol: 'سنت',
+    offsetCol: 'انحراف',
+    freqCol: 'فرکانس (هرتز)',
+    roleCol: 'نقش',
+    hearCol: 'شنیدن',
+    gushehTitle: 'گوشه‌ها و مراکز ملودیک',
+    degPrefix: 'درجه',
+    // Theory Explorer
+    harmonizationTitle: 'هارمونی درجات گام',
+    harmonizationHint: 'روی هر آکورد کلیک کنید تا روی کلاویه‌ها دیده و با ساز انتخابی پخش شود',
+    scaleKeyboardBtn: 'کیبورد گام',
+    degreesUnit: 'درجه',
+    add: 'افزودن',
+    chordExplorer: 'کاوشگر آکورد',
+    audition: 'شنیدن',
+    addToProgression: 'افزودن به پروگرشن',
+    // Keyboard & Fretboard
+    pianoVisTitle: 'نمایش کلاویه‌ها و نوت بیس',
+    bassWord: 'بیس',
+    rootWord: 'نوت ریشه',
+    chordTonesWord: 'نت‌های آکورد',
+    invRoot: 'ریشه',
+    inv1: 'معکوس ۱',
+    inv2: 'معکوس ۲',
+    inv3: 'معکوس ۳',
+    bassAuto: 'بیس: خودکار (معکوس)',
+    bassSlashPrefix: 'بیس: /',
+    octMinus: 'اکتاو −',
+    octPlus: 'اکتاو +',
+    microtonalKeysBtn: 'کلیدهای ربع‌پرده',
+    microtonalTriggers: 'اجرای نت‌های ربع‌پرده:',
+    slashLabel: 'اسلش',
+    fretboardTitle: 'دسته گیتار ۶ سیم',
+    scaleTonesBtn: 'نت‌های گام',
+    strum: 'آرپژ',
+    strCol: 'سیم',
+    openFret: 'آزاد',
+    fretsPrefix: 'فرت‌ها (۶→۱):',
+    microGuitarNote: 'نت‌های ربع‌پرده کرن و سری با خم‌کردن کوارترتون پخش می‌شوند',
+    // Mini progression bar
+    stopProgression: 'توقف پروگرشن',
+    playProgression: 'پخش پروگرشن',
+    miniEmpty1: 'پروگرشن خالی است — روی',
+    miniEmpty2: 'کلیک کنید و با کشیدن ترتیب را تغییر دهید.',
+    // Progression workspace
+    curatedLibraryTitle: 'مرجع آکورد سبک‌ها و حس‌وحال',
+    curatedLibrarySub: 'فیلتر بر اساس حس، سبک و سرعت · روی هر آکورد کلیک کنید تا بشنوید و برای افزودن نشانه‌گذاری کنید',
+    matchingCount: 'مورد مطابق',
+    searchProgressionsPlaceholder: 'جستجوی پروگرشن...',
+    moodAll: 'حس: همه',
+    genreAll: 'سبک: همه',
+    bpmAll: 'سرعت: همه تمپوها',
+    bpmSlow: 'آرام (کمتر از ۹۵ ضرب در دقیقه)',
+    bpmMid: 'متوسط (۹۵ تا ۱۱۹ ضرب در دقیقه)',
+    bpmDance: 'هاوس / دنس (۱۲۰ تا ۱۲۸ ضرب در دقیقه)',
+    bpmFast: 'تند / ترنس (+۱۲۹ ضرب در دقیقه)',
+    keyAll: 'کلید: همه نت‌ها',
+    noMatchPresets: 'الگویی با این فیلترها پیدا نشد. یکی از فیلترها را بازنشانی کنید.',
+    stopLoop: 'توقف حلقه',
+    playLoop: 'پخش پروگرشن',
+    barsUnit: 'میزان',
+    beatsUnit: 'ضرب',
+    transposeDown: '−۱ نیم‌پرده',
+    transposeUp: '+۱ نیم‌پرده',
+    newBar: 'میزان جدید',
+    emptyTimelineTitle: 'تایم‌لاین پروگرشن خالی است',
+    emptyTimelineDesc: 'از کتابخانه بالا یک الگو انتخاب کنید یا از بخش تئوری آکورد اضافه کنید.',
+    addFirstBar: 'افزودن اولین میزان آکورد',
+    barWord: 'میزان',
+    rootLabel: 'نوت ریشه',
+    qualityLabel: 'نوع آکورد',
+    rhythmPatternLabel: 'الگوی ریتم',
+    slashBassLabel: 'بیس اسلش',
+    autoLabel: 'خودکار',
+    inversionLabel: 'معکوس',
+    beatsLabel: 'تعداد ضرب',
+    octaveLabel: 'اکتاو',
+    motionToBar: 'حرکت به میزان',
+    smoothnessMap: { Smooth: 'نرم و پیوسته', Moderate: 'متعادل', Leap: 'پرش زیاد' },
+    // Camelot Wheel
+    camelotTitle: 'چرخه میکس هارمونیک',
+    camelotSub: 'حلقه بیرونی: ماژور · حلقه درونی: مینور',
+    snapTo: 'تنظیم روی',
+    activeSector: 'بخش فعال',
+    bridgeTitle: 'پل کلید موسیقی به چرخه میکس',
+    bridgeSub: 'نگاشت مراکز ملودیک و ربع‌پرده‌ای به مختصات میکس هارمونیک',
+    syncBtn: 'همگام‌سازی',
+    primaryCenter: 'مرکز هارمونیک اصلی',
+    secondaryPivot: 'محور مدولاسیون دوم',
+    compatibleFrom: 'انتقال‌های سازگار از',
+    // MIDI Panel
+    pianoRollTitle: 'پیانو رول و ویرایشگر استودیو',
+    pianoRollSub: 'آبی و صورتی = ۱۲ پرده استاندارد · نارنجی-قرمز = ربع‌پرده کرن و سری',
+    syncFromProgression: 'همگام‌سازی از پروگرشن',
+    quantize8: 'کوانتایز ۱/۸',
+    humanizeVel: 'انسانی‌سازی شدت',
+    pitchHeader: 'بیت/نت',
+    beatWord: 'ضرب',
+    selectedNote: 'نت انتخاب‌شده:',
+    pitchLabel: 'بیت/نت:',
+    microtoneLabel: 'ربع‌پرده:',
+    velLabel: 'شدت:',
+    smfTitle: 'خروجی استاندارد میدی برای نرم‌افزار آهنگسازی',
+    microtonalEncoding: 'کدگذاری خم‌کردن ربع‌پرده',
+    mpeTitle: 'چندکاناله ربع‌پرده (±۲۰۰ سنت)',
+    mpeDesc: 'نت‌های ربع‌پرده را برای سازگاری با نرم‌افزارهای آهنگسازی در کانال‌های ۱ تا ۱۵ جدا می‌کند.',
+    singleChTitle: 'تک‌کاناله ۱۲ پرده‌ای',
+    singleChDesc: 'خروجی استاندارد کانال ۱ برای پیانوهای ۱۲ پرده و سینتی‌سایزرهای سخت‌افزاری.',
+    smfHeader: 'سربرگ فایل',
+    tracksNotes: 'تراک / نت',
+    pitchBendEvents: 'رویداد خم‌کردن زیروبمی',
+    binarySize: 'حجم فایل',
+    downloadMidDsk: 'ذخیره فایل میدی در دسکتاپ',
+    downloadMidWeb: 'دانلود فایل میدی',
+    liveMidiOut: 'خروجی زنده سخت‌افزار و پورت میدی',
+    scanPorts: 'جستجوی پورت‌ها',
+    connect: 'اتصال',
+    disconnect: 'قطع اتصال',
+    triggerTestNote: 'پخش نت آزمایشی',
+  },
+  en: {
+    appName: 'Chordi',
+    navTheory: 'Theory',
+    navScales: 'Scales',
+    navCamelot: 'Camelot',
+    navProgression: 'Progression',
+    navLibrary: 'My Library',
+    navLive: 'Live & Practice',
+    navMidi: 'Studio',
+    navAnalyze: 'Analyze',
+    navTutorial: 'Academy',
+    settingsBtn: 'Settings',
+    swingLabel: 'Swing',
+    exportMidi: 'Export MIDI',
+    tuningSystem: 'TUNING SYSTEM',
+    libraryMenu: 'Scales Index',
+    noScale: 'Free (No Scale)',
+    chordPrefix: 'Chord',
+    piano: 'Piano',
+    guitar: 'Guitar',
+    pianoAndGuitar: 'Piano + Guitar',
+    play: 'Play',
+    stop: 'Stop',
+    bpm: 'BPM',
+    save: 'Save',
+    open: 'Open',
+    masterVolume: 'Master Volume',
+    instrumentStage: 'Interactive Instrument Stage',
+    switchLangLabel: 'فارسی',
+    switchLangTitle: 'Switch interface to Persian',
+    treeTitle: 'Scales & Chords Index',
+    clearScale: 'Clear Scale',
+    searchLibraryPlaceholder: 'Search scales, chords, moods...',
+    treeScales: 'Music Theory · Scales',
+    treeChords: 'Chords',
+    treeMood: 'Mood',
+    treeGenre: 'Genre',
+    noScaleTitle: 'No Scale or Dastgah Selected',
+    noScaleDescScaleTab:
+      'Pick any international scale, mode, or Iranian Dastgah from the Scales Index or quick presets below to visualize its notes on the keyboard.',
+    noScaleDescTheoryTab:
+      'Workspace is in free standard mode. Open the sliding Scales Index whenever you want to explore scales, modes, or Persian Dastgahs.',
+    openLibraryBtn: 'Open Scales Index',
+    quickLoad: 'Quick Load:',
+    keyLabel: 'Key',
+    playScale: 'Play Scale',
+    clear: 'Clear',
+    visualScaleKeyboard: 'Visual Scale Keyboard',
+    rootTonicLegend: 'Root / Tonic',
+    scaleNotesLegend: 'Scale Notes',
+    rootBadge: 'ROOT',
+    degCol: 'Deg',
+    noteCol: 'Note (Enharmonic)',
+    persianCol: 'Persian',
+    centsCol: 'Cents',
+    offsetCol: 'Offset',
+    freqCol: 'Freq (Hz)',
+    roleCol: 'Function',
+    hearCol: 'Hear',
+    gushehTitle: 'Gusheh Modulations & Melodic Centers',
+    degPrefix: 'Deg',
+    harmonizationTitle: 'Scale Degree Harmonization',
+    harmonizationHint: 'Click any degree chord to preview on keyboard/fretboard and hear it',
+    scaleKeyboardBtn: 'Scale Keyboard',
+    degreesUnit: 'deg',
+    add: 'Add',
+    chordExplorer: 'Chord Explorer',
+    audition: 'Audition',
+    addToProgression: 'Add to Progression',
+    pianoVisTitle: 'Keyboard & Bass Visualization',
+    bassWord: 'Bass',
+    rootWord: 'Root',
+    chordTonesWord: 'Chord Tones',
+    invRoot: 'Root',
+    inv1: '1st Inv',
+    inv2: '2nd Inv',
+    inv3: '3rd Inv',
+    bassAuto: 'Bass: Auto (Inversion)',
+    bassSlashPrefix: 'Bass: /',
+    octMinus: 'Oct −',
+    octPlus: 'Oct +',
+    microtonalKeysBtn: 'Microtonal Keys',
+    microtonalTriggers: 'Microtonal Triggers:',
+    slashLabel: 'Slash',
+    fretboardTitle: '6-String Fretboard',
+    scaleTonesBtn: 'Scale Tones',
+    strum: 'Strum',
+    strCol: 'Str',
+    openFret: 'Open',
+    fretsPrefix: 'Frets (6→1):',
+    microGuitarNote: '* Microtonal Koron/Sori strings use quarter-tone bend/synthesis',
+    stopProgression: 'Stop progression',
+    playProgression: 'Play progression',
+    miniEmpty1: 'Progression empty — click',
+    miniEmpty2: 'to add chords, then drag to reorder.',
+    curatedLibraryTitle: 'Style & Mood Chord Palette',
+    curatedLibrarySub: 'Filter by Mood, Genre, BPM, and Key · Click any chord to hear it, mark favorites, and add selected chords',
+    matchingCount: 'matching',
+    searchProgressionsPlaceholder: 'Search progressions...',
+    moodAll: 'Mood: All',
+    genreAll: 'Genre: All',
+    bpmAll: 'BPM: All Tempos',
+    bpmSlow: 'Slow (< 95 BPM)',
+    bpmMid: 'Mid (95–119 BPM)',
+    bpmDance: 'House / Groove (120–128 BPM)',
+    bpmFast: 'Peak / Trance (129+ BPM)',
+    keyAll: 'Key: All Roots',
+    noMatchPresets: 'No progressions match those filters. Reset a filter to view all presets.',
+    stopLoop: 'Stop Loop',
+    playLoop: 'Play Progression',
+    barsUnit: 'bars',
+    beatsUnit: 'beats',
+    transposeDown: '−1 st',
+    transposeUp: '+1 st',
+    newBar: 'New Bar',
+    emptyTimelineTitle: 'Your Progression Timeline is Empty',
+    emptyTimelineDesc:
+      'Pick a preset from the library above or add chords from the Theory Explorer or mini progression bar.',
+    addFirstBar: 'Add First Chord Bar',
+    barWord: 'Bar',
+    rootLabel: 'Root',
+    qualityLabel: 'Quality',
+    rhythmPatternLabel: 'Rhythm Pattern',
+    slashBassLabel: 'Slash Bass',
+    autoLabel: 'Auto',
+    inversionLabel: 'Inversion',
+    beatsLabel: 'Beats',
+    octaveLabel: 'Octave',
+    motionToBar: '→ Bar',
+    smoothnessMap: { Smooth: 'Smooth', Moderate: 'Moderate', Leap: 'Leap' },
+    camelotTitle: 'Camelot & Open Key Harmonic Wheel',
+    camelotSub: 'Outer Ring: Major (B / d) · Inner Ring: Minor (A / m)',
+    snapTo: 'Snap to',
+    activeSector: 'Active Sector',
+    bridgeTitle: 'Harmonic Key to Camelot / Open Key Bridge',
+    bridgeSub: 'Maps tonal and microtonal centers onto harmonic mixing coordinates',
+    syncBtn: 'Sync',
+    primaryCenter: 'Primary Harmonic Center',
+    secondaryPivot: 'Secondary Pivot / Modulation',
+    compatibleFrom: 'Compatible Transitions from',
+    pianoRollTitle: 'Studio Piano Roll & Microtonal Editor',
+    pianoRollSub: 'Blue / Pink = Standard 12-TET · Orange-Red = Microtonal Koron/Sori Pitch-Bend',
+    syncFromProgression: 'Sync from Progression',
+    quantize8: 'Quantize 1/8',
+    humanizeVel: 'Humanize Vel',
+    pitchHeader: 'Pitch',
+    beatWord: 'Beat',
+    selectedNote: 'Selected Note:',
+    pitchLabel: 'Pitch:',
+    microtoneLabel: 'Microtone:',
+    velLabel: 'Vel:',
+    smfTitle: 'Standard MIDI File (SMF) DAW Export',
+    microtonalEncoding: 'Microtonal Pitch-Bend Encoding',
+    mpeTitle: 'MPE Multi-Channel Pitch-Bend (±200¢)',
+    mpeDesc:
+      'Isolates microtonal notes across channels 1–15 for Ableton, Logic, Cubase & Reaper.',
+    singleChTitle: 'Single Channel 12-TET',
+    singleChDesc: 'Standard channel 1 output for 12-TET pianos & hardware synths.',
+    smfHeader: 'SMF Header',
+    tracksNotes: 'Tracks / Notes',
+    pitchBendEvents: 'Pitch-Bend Events',
+    binarySize: 'Binary Size',
+    downloadMidDsk: 'Save .MID via Native Desktop Dialog',
+    downloadMidWeb: 'Download .MID File for DAW',
+    liveMidiOut: 'Live Hardware / DAW MIDI Out',
+    scanPorts: 'Scan Ports',
+    connect: 'Connect',
+    disconnect: 'Disconnect',
+    triggerTestNote: 'Trigger Test Note',
+  },
+} as const;
+
+export type TranslationStrings = (typeof TEXT)[AppLanguage];
+
+interface LanguageContextValue {
+  lang: AppLanguage;
+  isRtl: boolean;
+  t: TranslationStrings;
+  setLang: (lang: AppLanguage) => void;
+  toggleLang: () => void;
+  moodLabel: (m: MoodTag) => string;
+  genreLabel: (g: GenreTag) => string;
+  rhythmLabel: (id: RhythmPatternId) => { label: string; description: string } | null;
+  roleLabel: (role: DegreeRole, fallback: string) => string;
+}
+
+const LanguageContext = createContext<LanguageContextValue | null>(null);
+
+export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [lang, setLangState] = useState<AppLanguage>(() => {
+    if (typeof window === 'undefined') return 'fa';
+    try {
+      const saved = localStorage.getItem(LANG_STORAGE_KEY);
+      if (saved === 'en' || saved === 'fa') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'fa';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LANG_STORAGE_KEY, lang);
+    } catch {
+      // Ignore storage errors
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang;
+      document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+      document.title =
+        lang === 'fa'
+          ? 'کوردی (Chordi) — تئوری موسیقی، آهنگسازی آکورد و تمرین زنده'
+          : 'Chordi — Music Theory, Live MIDI & Chord Studio';
+    }
+  }, [lang]);
+
+  const value = useMemo<LanguageContextValue>(() => {
+    const isRtl = lang === 'fa';
+    return {
+      lang,
+      isRtl,
+      t: TEXT[lang],
+      setLang: setLangState,
+      toggleLang: () => setLangState((cur) => (cur === 'fa' ? 'en' : 'fa')),
+      moodLabel: (m) => (lang === 'fa' ? MOOD_LABELS_FA[m] ?? m : m),
+      genreLabel: (g) => (lang === 'fa' ? GENRE_LABELS_FA[g] ?? g : g),
+      rhythmLabel: (id) => (lang === 'fa' ? RHYTHM_PATTERN_LABELS_FA[id] ?? null : null),
+      roleLabel: (role, fallback) => (lang === 'fa' ? ROLE_LABELS_FA[role] ?? fallback : fallback),
+    };
+  }, [lang]);
+
+  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
+};
+
+export function useLanguage(): LanguageContextValue {
+  const ctx = useContext(LanguageContext);
+  if (!ctx) {
+    throw new Error('useLanguage must be used within a LanguageProvider');
+  }
+  return ctx;
+}

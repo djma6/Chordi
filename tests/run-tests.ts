@@ -19,11 +19,50 @@ import {
 import {
   ALL_GENRES,
   ALL_MOODS,
+  applySwingToTick,
+  buildDiverseReferencePalette,
   compileProgressionToMidiEvents,
   filterProgressions,
+  RHYTHM_PATTERNS,
   STARTER_PROGRESSIONS,
+  suggestNextChordsLocal,
+  transposeProgressionPreset,
 } from '../src/midi/progressionEngine.ts';
+import { analyzeProgressionOffline } from '../src/theory/progressionAnalysis.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { encodeMidiFile, inspectMidiBinary } from '../src/midi/midiWriter.ts';
+import { LOCAL_PIANO_ANCHOR_NOTES } from '../src/audio/audioEngine.ts';
+import {
+  detectChordFromMidiNotes,
+  getScalePitchClasses12,
+  matchPlayedNotesToTarget,
+  quantizeMidiToScale,
+  resolveAbletonKeyOffset,
+} from '../src/theory/liveHarmony.ts';
+import {
+  CORE_FAMOUS_SONGS,
+  getSongsForPracticeLevel,
+  TRENDING_UPDATE_PACK,
+} from '../src/data/famousSongsDb.ts';
+
+test('Default launch key and starter progression use C Major cleanly', () => {
+  const defaultPreset = STARTER_PROGRESSIONS[0];
+  assert.equal(defaultPreset.id, 'c-major-progression');
+  assert.equal(defaultPreset.scaleId, 'major');
+  assert.equal(defaultPreset.rootQuarterStep, 0);
+  assert.equal(defaultPreset.camelotCode, '8B');
+  assert.deepEqual(
+    defaultPreset.bars.map((b) => b.chordSymbol),
+    ['C', 'G', 'Am', 'F']
+  );
+  const cMajorChords = harmonizeScale('major', 0, '24tet-vaziri');
+  assert.equal(cMajorChords[0].displaySymbol, 'C');
+  assert.equal(cMajorChords[3].displaySymbol, 'F');
+  assert.equal(cMajorChords[4].displaySymbol, 'G');
+  assert.equal(cMajorChords[5].displaySymbol, 'Am');
+});
 
 test('Tuning, all 12 chromatic roots, enharmonics, and microtonal MIDI Pitch Bend', () => {
   const chromaticPcs = new Set(
@@ -148,3 +187,134 @@ test('Camelot & Open Key wheel mappings and SMF Format 1 MIDI binary output are 
   assert.equal(summary.noteOnCount, events.length);
   assert.ok(summary.pitchBendCount > 0);
 });
+
+test('Offline SplendidGrandPiano & Acoustic Guitar SoundFont assets exist and have acoustic piano sustain', () => {
+  const pianoDir = path.resolve(process.cwd(), 'public/audio/splendid-piano');
+  const guitarPath = path.resolve(process.cwd(), 'public/audio/guitar/acoustic_guitar_nylon-mp3.js');
+
+  assert.ok(fs.existsSync(pianoDir), 'Local splendid-piano directory must exist');
+  assert.ok(fs.existsSync(guitarPath), 'Local acoustic guitar SoundFont must exist');
+  assert.ok(fs.statSync(guitarPath).size > 500_000, 'Guitar SoundFont must not be truncated');
+
+  const files = fs.readdirSync(pianoDir);
+  assert.ok(files.length >= 260, `Expected full multi-velocity sample library, found ${files.length} files`);
+  assert.equal(LOCAL_PIANO_ANCHOR_NOTES.length, 34);
+
+  // Verify C4 acoustic piano sample has natural sustain (> 2.0s) and authentic non-percussive resonance
+  const c4Sample = path.join(pianoDir, 'MF C4.ogg');
+  assert.ok(fs.existsSync(c4Sample), 'MF C4.ogg piano sample must exist');
+  const durationOut = execFileSync(
+    'ffprobe',
+    ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', c4Sample],
+    { encoding: 'utf8' }
+  ).trim();
+  const durationSec = Number.parseFloat(durationOut);
+  assert.ok(durationSec > 2.5, `Expected natural acoustic grand sustain > 2.5s, got ${durationSec}s`);
+});
+
+test('Live chord detection, Scale-Lock, Swing engine, Practice matcher, and compact Song DB', () => {
+  // Detect Cmaj7 from MIDI notes (C4, E4, G4, B4)
+  const detected = detectChordFromMidiNotes([60, 64, 67, 71]);
+  assert.ok(detected.primary);
+  assert.equal(detected.primary.symbol, 'Cmaj7');
+  assert.equal(detected.rootPitchClass12, 0);
+  assert.equal(detected.bassPitchClass12, 0);
+
+  // Detect slash chord G/B (B3, D4, G4)
+  const slash = detectChordFromMidiNotes([59, 62, 67]);
+  assert.ok(slash.primary);
+  assert.equal(slash.bassPitchClass12, 11);
+  assert.equal(slash.primary.isSlash, true);
+
+  // Scale-Lock snaps C#4 (61) into C Major (prefers downward tie-break -> C4 = 60)
+  const cMajorPcs = getScalePitchClasses12('major', 0);
+  assert.ok(cMajorPcs);
+  const snapped = quantizeMidiToScale(61, 'major', 0, true);
+  assert.equal(snapped.wasSnapped, true);
+  assert.ok(cMajorPcs.has(snapped.quantizedMidi % 12), `Expected snapped MIDI ${snapped.quantizedMidi} inside C Major`);
+  assert.equal(quantizeMidiToScale(60, 'major', 0, true).wasSnapped, false);
+
+  // Practice matcher checks pitch classes for beginner and bass for pro
+  assert.equal(matchPlayedNotesToTarget([60, 64, 67], 0, 'maj'), true);
+  assert.equal(
+    matchPlayedNotesToTarget([64, 67, 72], 0, 'maj', { requireBass: true, targetBassQuarterStep: 8 }),
+    true
+  );
+  assert.equal(
+    matchPlayedNotesToTarget([60, 64, 67], 0, 'maj', { requireBass: true, targetBassQuarterStep: 8 }),
+    false
+  );
+
+  // Swing shifts off-beat eighth notes forward while leaving downbeats unchanged
+  assert.equal(applySwingToTick(0, 50), 0);
+  assert.equal(applySwingToTick(480, 50), 480);
+  assert.ok(applySwingToTick(240, 50) > 240);
+
+  // Compact famous song DB covers 200 unique hits, all 4 practice levels, and ships with update pack
+  const merged = [...CORE_FAMOUS_SONGS, ...TRENDING_UPDATE_PACK.songs];
+  assert.equal(CORE_FAMOUS_SONGS.length, 200);
+  assert.equal(new Set(CORE_FAMOUS_SONGS.map((s) => s.id)).size, 200);
+  assert.ok(TRENDING_UPDATE_PACK.songs.length >= 2);
+  assert.ok(getSongsForPracticeLevel(merged, 'beginner').length >= 1);
+  assert.ok(getSongsForPracticeLevel(merged, 'intermediate').length >= 1);
+  assert.ok(getSongsForPracticeLevel(merged, 'pro').length >= 1);
+  assert.ok(getSongsForPracticeLevel(merged, 'super').length >= 1);
+
+  // Persian keyboard layout emits Persian chars in e.key, physical position in e.code
+  assert.equal(resolveAbletonKeyOffset({ code: 'KeyA', key: 'ش' })?.semi, 0);
+  assert.equal(resolveAbletonKeyOffset({ code: 'KeyW', key: 'ص' })?.semi, 1);
+  assert.equal(resolveAbletonKeyOffset({ code: 'KeyS', key: 'س' })?.semi, 2);
+  assert.equal(resolveAbletonKeyOffset({ code: 'KeyD', key: 'ی' })?.semi, 4);
+  assert.equal(resolveAbletonKeyOffset({ code: 'KeyK', key: 'ن' })?.semi, 12);
+});
+
+test('Genre progression library has 50+ per genre, transposition, diverse palette, and 4 next-chord suggestions', () => {
+  assert.ok(STARTER_PROGRESSIONS.length >= 650, `Expected >= 650 progressions, got ${STARTER_PROGRESSIONS.length}`);
+  for (const genre of ALL_GENRES) {
+    const count = STARTER_PROGRESSIONS.filter((p) => p.genre === genre).length;
+    assert.ok(count >= 50, `Expected >= 50 progressions for ${genre}, got ${count}`);
+  }
+
+  const basePreset = STARTER_PROGRESSIONS[0];
+  const transposed = transposeProgressionPreset(basePreset, 4, '12tet-approx'); // C -> D (4 quarter steps)
+  assert.equal(transposed.rootQuarterStep, 4);
+  assert.notEqual(transposed.bars[0].chordSymbol, basePreset.bars[0].chordSymbol);
+
+  const paletteSeed0 = buildDiverseReferencePalette(0, false, '12tet-approx', 0, 8);
+  const paletteSeed1 = buildDiverseReferencePalette(0, false, '12tet-approx', 2, 8);
+  assert.equal(paletteSeed0.length, 8);
+  assert.equal(paletteSeed1.length, 8);
+  assert.notDeepEqual(paletteSeed0.map((c) => c.symbol), paletteSeed1.map((c) => c.symbol));
+  const uniqueSymbols = new Set(paletteSeed0.map((c) => c.symbol));
+  assert.ok(uniqueSymbols.size >= 6, `Expected diverse symbols, got ${uniqueSymbols.size}`);
+
+  const progressionBars = basePreset.bars.map((b, idx) => ({ ...b, id: `bar-${idx}` }));
+  const next4 = suggestNextChordsLocal(progressionBars, '12tet-approx', 0, 4, 'Pop');
+  assert.equal(next4.length, 4);
+  assert.equal(new Set(next4.map((c) => c.symbol)).size, 4, 'Expected 4 distinct next-chord suggestions');
+});
+
+test('16 progression playback patterns and offline energy & 10-point scoring analyzer', () => {
+  assert.equal(RHYTHM_PATTERNS.length, 16);
+  const basePreset = STARTER_PROGRESSIONS[0];
+  const sampleBars = basePreset.bars.map((b, i) => ({
+    ...b,
+    id: `pat-${i}`,
+    pattern: RHYTHM_PATTERNS[i % RHYTHM_PATTERNS.length].id,
+  }));
+
+  // Verify every single playback pattern compiles valid MIDI events
+  for (const pat of RHYTHM_PATTERNS) {
+    const singleBar = [{ ...sampleBars[0], id: `t-${pat.id}`, pattern: pat.id }];
+    const evs = compileProgressionToMidiEvents(singleBar, '12tet-approx');
+    assert.ok(evs.length > 0, `Pattern ${pat.id} produced no MIDI events`);
+  }
+
+  const analysis = analyzeProgressionOffline(sampleBars, 124, '12tet-approx');
+  assert.equal(analysis.points.length, sampleBars.length);
+  assert.ok(analysis.totalScore10 >= 2 && analysis.totalScore10 <= 10);
+  assert.equal(analysis.subScores.length, 5);
+  assert.ok(analysis.avgEnergy >= 10 && analysis.avgEnergy <= 99);
+});
+
+

@@ -1,11 +1,42 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Plug, RefreshCw, Sliders, Trash2, Volume2 } from 'lucide-react';
-import type { InstrumentType, MidiNoteEvent, TimeSignature } from '../theory/types.ts';
-import { MIDI_PPQ } from '../midi/progressionEngine.ts';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Circle,
+  Download,
+  Magnet,
+  Music2,
+  Pause,
+  Play,
+  Plug,
+  RefreshCw,
+  Repeat,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  Undo2,
+  Volume2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type {
+  InstrumentType,
+  MidiNoteEvent,
+  ProgressionBar,
+  TimeSignature,
+  TuningSystem,
+} from '../theory/types.ts';
+import { applySwingToTick, MIDI_PPQ } from '../midi/progressionEngine.ts';
 import { encodeMidiFile, inspectMidiBinary, type MicrotonalMidiMode } from '../midi/midiWriter.ts';
-import { getQuarterToneMeta, normalizePitchClass12 } from '../theory/tuning.ts';
+import { getQuarterToneMeta, normalizePitchClass12, SELECTABLE_ROOTS } from '../theory/tuning.ts';
+import { detectChordFromMidiNotes, getScalePitchClasses12 } from '../theory/liveHarmony.ts';
+import { buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
+import { ALL_SCALES, getScaleById } from '../theory/scales.ts';
+import { suggestNextChordsLocal, type SuggestedChordOption } from '../midi/genreLibrary.ts';
+import { fetchAiChordSuggestions } from '../api/aiChordApi.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
 import {
+  addMidiInputListener,
   connectMidiOutput,
   disconnectMidiOutput,
   listMidiOutputs,
@@ -13,14 +44,20 @@ import {
   type MidiOutputPort,
   type RuntimeEnvironment,
 } from '../platform/desktopBridge.ts';
+import { useLanguage } from '../i18n/translations.tsx';
 
 interface MidiEditorPanelProps {
   events: MidiNoteEvent[];
   bpm: number;
+  swingPct?: number;
   timeSignature: TimeSignature;
   instrument: InstrumentType;
   runtimeEnv: RuntimeEnvironment;
   microtonalMode: MicrotonalMidiMode;
+  scaleId?: string | null;
+  rootQuarterStep?: number;
+  tuning?: TuningSystem;
+  onChangeSwingPct?: (swing: number) => void;
   onChangeMicrotonalMode: (mode: MicrotonalMidiMode) => void;
   onUpdateEvents: (events: MidiNoteEvent[]) => void;
   onRegenerateFromProgression: () => void;
@@ -29,6 +66,17 @@ interface MidiEditorPanelProps {
 
 const NOTE_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
 
+type QuantizeOptionId = '1/4' | '1/8' | '1/16' | '1/32' | '1/8T' | '1/16T';
+
+const QUANTIZE_OPTIONS: Array<{ id: QuantizeOptionId; label: string; labelFa: string; ticks: number }> = [
+  { id: '1/4', label: '1/4', labelFa: '۱/۴', ticks: MIDI_PPQ },
+  { id: '1/8', label: '1/8', labelFa: '۱/۸', ticks: MIDI_PPQ / 2 },
+  { id: '1/16', label: '1/16', labelFa: '۱/۱۶', ticks: MIDI_PPQ / 4 },
+  { id: '1/32', label: '1/32', labelFa: '۱/۳۲', ticks: MIDI_PPQ / 8 },
+  { id: '1/8T', label: '1/8T', labelFa: '۱/۸ سه‌گانه', ticks: Math.round(MIDI_PPQ / 3) },
+  { id: '1/16T', label: '1/16T', labelFa: '۱/۱۶ سه‌گانه', ticks: Math.round(MIDI_PPQ / 6) },
+];
+
 function formatMidiPitch(midi: number, centOffset: number): string {
   const oct = Math.floor(midi / 12) - 1;
   const pc = normalizePitchClass12(midi);
@@ -36,51 +84,496 @@ function formatMidiPitch(midi: number, centOffset: number): string {
   return `${NOTE_NAMES[pc]}${micro}${oct}`;
 }
 
+function formatTimeSec(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const mins = Math.floor(clamped / 60);
+  const rem = clamped - mins * 60;
+  const wholeSec = Math.floor(rem);
+  const tenths = Math.floor((rem - wholeSec) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(wholeSec).padStart(2, '0')}.${tenths}`;
+}
+
+interface DragState {
+  mode: 'move' | 'resize';
+  anchorId: string;
+  startX: number;
+  startY: number;
+  origins: Map<string, { startTick: number; durationTick: number; midi: number }>;
+  moved: boolean;
+  lastAuditionMidi: number;
+}
+
+interface MarqueeState {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  active: boolean;
+  additive: boolean;
+  baseSelection: Set<string>;
+}
+
+interface RecordingNoteHold {
+  midi: number;
+  velocity: number;
+  startTick: number;
+  tempId: string;
+}
+
 export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   events,
   bpm,
+  swingPct = 0,
   timeSignature,
   instrument,
   runtimeEnv,
   microtonalMode,
+  scaleId = null,
+  rootQuarterStep = 0,
+  tuning = '12tet-approx',
+  onChangeSwingPct,
   onChangeMicrotonalMode,
   onUpdateEvents,
   onRegenerateFromProgression,
   onExportMidi,
 }) => {
-  const [selectedId, setSelectedId] = useState<string | null>(events[0]?.id ?? null);
+  const { lang, t } = useLanguage();
+  const isFa = lang === 'fa';
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
+    events[0]?.id ? new Set([events[0].id]) : new Set()
+  );
+  const [quantizeId, setQuantizeId] = useState<QuantizeOptionId>('1/8');
+  const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
+  const [rollSwing, setRollSwing] = useState<number>(swingPct);
+  const [marquee, setMarquee] = useState<MarqueeState | null>(null);
+
+  // Local Scale Highlight selector for easy composing inside the Piano Roll
+  const [guideScaleId, setGuideScaleId] = useState<string>(scaleId ?? 'follow');
+  const [guideRootQS, setGuideRootQS] = useState<number>(rootQuarterStep);
+  useEffect(() => {
+    setGuideRootQS(rootQuarterStep);
+  }, [rootQuarterStep]);
+
+  // Right-click AI chord suggestion menu
+  const [chordMenu, setChordMenu] = useState<{
+    x: number;
+    y: number;
+    targetTick: number;
+    suggestions: SuggestedChordOption[];
+    loadingOnline: boolean;
+    error: string | null;
+    seed: number;
+    sourceLabel: 'offline' | 'online';
+  } | null>(null);
+  const velDragRef = useRef<{ noteId: string; topY: number; height: number } | null>(null);
+
   const [midiPorts, setMidiPorts] = useState<MidiOutputPort[]>([]);
   const [connectedPortName, setConnectedPortName] = useState<string | null>(null);
-  const [portStatusMsg, setPortStatusMsg] = useState<string>('Scan to discover Windows/macOS MIDI outputs or DAW virtual ports.');
+  const [portStatusMsg, setPortStatusMsg] = useState<string | null>(null);
 
-  const selectedNote = useMemo(
-    () => events.find((e) => e.id === selectedId) ?? events[0] ?? null,
-    [events, selectedId]
+  // Dedicated Piano Roll Transport State
+  const [rollPlaying, setRollPlaying] = useState<boolean>(false);
+  const [rollRecording, setRollRecording] = useState<boolean>(false);
+  const [loopEnabled, setLoopEnabled] = useState<boolean>(true);
+  const [metronomeOn, setMetronomeOn] = useState<boolean>(false);
+  const [overdubEnabled, setOverdubEnabled] = useState<boolean>(true);
+  const [playheadTick, setPlayheadTick] = useState<number>(0);
+  const [rollBpm, setRollBpm] = useState<number>(bpm);
+  const [activeNoteIds, setActiveNoteIds] = useState<Set<string>>(new Set());
+  const [liveHeldNotes, setLiveHeldNotes] = useState<RecordingNoteHold[]>([]);
+
+  // Undo History, Zoom, Length (bars), and Resizable Window/Velocity Heights
+  const [undoStack, setUndoStack] = useState<MidiNoteEvent[][]>([]);
+  const undoStackRef = useRef<MidiNoteEvent[][]>([]);
+  const [zoomX, setZoomX] = useState<number>(1); // 0.45 .. 2.4
+  const [rowHeight, setRowHeight] = useState<number>(22); // 16 .. 34
+  const [rollBarsLength, setRollBarsLength] = useState<number>(4); // user-configurable MIDI length in bars
+  const [rollViewportHeight, setRollViewportHeight] = useState<number>(440); // resizable piano roll height
+  const [velocityHeight, setVelocityHeight] = useState<number>(88); // resizable velocity lane height
+
+  const panelResizeRef = useRef<{ target: 'roll' | 'velocity'; startY: number; startH: number } | null>(null);
+
+  const pushUndoSnapshot = useCallback((snapshot?: MidiNoteEvent[]) => {
+    const snap = (snapshot ?? eventsRef.current).map((n) => ({ ...n }));
+    setUndoStack((prev) => {
+      const next = [...prev.slice(-39), snap];
+      undoStackRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const prevSnapshot = stack[stack.length - 1];
+    const nextStack = stack.slice(0, -1);
+    undoStackRef.current = nextStack;
+    setUndoStack(nextStack);
+    onUpdateEvents(prevSnapshot);
+  }, [onUpdateEvents]);
+
+  // Global pointer drag listeners for resizing Piano Roll viewport and Velocity lane
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const r = panelResizeRef.current;
+      if (!r) return;
+      const dy = e.clientY - r.startY;
+      if (r.target === 'roll') {
+        setRollViewportHeight(Math.max(240, Math.min(860, Math.round(r.startH + dy))));
+      } else {
+        // Dragging splitter up increases velocity height
+        setVelocityHeight(Math.max(52, Math.min(260, Math.round(r.startH - dy))));
+      }
+    };
+    const onUp = () => {
+      panelResizeRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const marqueeRef = useRef<MarqueeState | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+  const rafRef = useRef<number | null>(null);
+  const playStartWallRef = useRef<number>(0);
+  const playStartTickRef = useRef<number>(0);
+  const prevTickRef = useRef<number>(0);
+  const lastMetroBeatRef = useRef<number>(-1);
+  const eventsRef = useRef<MidiNoteEvent[]>(events);
+  const rollBpmRef = useRef<number>(rollBpm);
+  const rollSwingRef = useRef<number>(rollSwing);
+  const loopRef = useRef<boolean>(loopEnabled);
+  const metroRef = useRef<boolean>(metronomeOn);
+  const instrumentRef = useRef<InstrumentType>(instrument);
+  const recordingRef = useRef<boolean>(false);
+  const recOriginWallRef = useRef<number>(0);
+  const recOriginTickRef = useRef<number>(0);
+  const recHoldsRef = useRef<Map<number, RecordingNoteHold>>(new Map());
+  const metroCtxRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    eventsRef.current = events;
+  }, [events]);
+
+  useEffect(() => {
+    setRollBpm(bpm);
+  }, [bpm]);
+
+  useEffect(() => {
+    setRollSwing(swingPct);
+  }, [swingPct]);
+
+  useEffect(() => {
+    rollBpmRef.current = rollBpm;
+  }, [rollBpm]);
+
+  useEffect(() => {
+    rollSwingRef.current = rollSwing;
+  }, [rollSwing]);
+
+  useEffect(() => {
+    loopRef.current = loopEnabled;
+  }, [loopEnabled]);
+
+  useEffect(() => {
+    metroRef.current = metronomeOn;
+  }, [metronomeOn]);
+
+  useEffect(() => {
+    instrumentRef.current = instrument;
+  }, [instrument]);
+
+  useEffect(() => {
+    recordingRef.current = rollRecording;
+  }, [rollRecording]);
+
+  const beatsPerBar = useMemo(() => {
+    if (timeSignature === '3/4') return 3;
+    if (timeSignature === '2/4') return 2;
+    if (timeSignature === '6/8') return 3;
+    if (timeSignature === '7/8') return 3.5;
+    return 4;
+  }, [timeSignature]);
+
+  const barTicks = Math.max(MIDI_PPQ, Math.round(beatsPerBar * MIDI_PPQ));
+
+  const quantizeTicks = useMemo(
+    () => QUANTIZE_OPTIONS.find((q) => q.id === quantizeId)?.ticks ?? 240,
+    [quantizeId]
   );
 
+  const effectiveScaleId =
+    guideScaleId === 'off' ? null : guideScaleId === 'follow' ? scaleId : guideScaleId;
+  const effectiveRootQS = guideScaleId === 'follow' ? rootQuarterStep : guideRootQS;
+
+  const scalePcs = useMemo(
+    () => getScalePitchClasses12(effectiveScaleId, effectiveRootQS),
+    [effectiveScaleId, effectiveRootQS]
+  );
+  const rootPc12 = normalizePitchClass12(Math.round(effectiveRootQS / 2));
+
+  const guideScaleObj = useMemo(
+    () => (effectiveScaleId ? getScaleById(effectiveScaleId) : null),
+    [effectiveScaleId]
+  );
+
+  // Extract harmonic progression context directly from existing notes in the Piano Roll
+  const extractProgressionFromEvents = useCallback((): ProgressionBar[] => {
+    const groups = new Map<number, MidiNoteEvent[]>();
+    for (const ev of eventsRef.current) {
+      const bucket = Math.floor(ev.startTick / barTicks);
+      const arr = groups.get(bucket) ?? [];
+      arr.push(ev);
+      groups.set(bucket, arr);
+    }
+    const keys = Array.from(groups.keys()).sort((a, b) => a - b);
+    const derived: ProgressionBar[] = [];
+    for (const k of keys) {
+      const notes = groups.get(k)!;
+      const midis = notes.map((n) => n.midi);
+      const det = detectChordFromMidiNotes(midis, tuning);
+      if (det.primary) {
+        derived.push({
+          id: `roll-bar-${k}`,
+          chordSymbol: det.primary.symbol,
+          rootQuarterStep: det.primary.rootPitchClass12 * 2,
+          quality: det.primary.quality,
+          bassQuarterStep: det.primary.isSlash ? det.primary.bassPitchClass12 * 2 : undefined,
+          beats: beatsPerBar,
+          inversion: 0,
+          octaveShift: 0,
+          velocity: 92,
+          pattern: 'block',
+        });
+      }
+    }
+    if (derived.length === 0) {
+      // Seed anchor from the chosen scale guide so suggestions stay inside the scale
+      const isMinScale = guideScaleObj?.treeGroup === 'minor' || guideScaleObj?.id.includes('minor');
+      derived.push({
+        id: 'roll-anchor',
+        chordSymbol: formatChordSymbol(effectiveRootQS, isMinScale ? 'min' : 'maj', tuning),
+        rootQuarterStep: effectiveRootQS,
+        quality: isMinScale ? 'min' : 'maj',
+        beats: beatsPerBar,
+        inversion: 0,
+        octaveShift: 0,
+        velocity: 92,
+        pattern: 'block',
+      });
+    }
+    return derived;
+  }, [barTicks, beatsPerBar, effectiveRootQS, guideScaleObj, tuning]);
+
+  const buildLocalChordSuggestions = useCallback(
+    (seed: number): SuggestedChordOption[] => {
+      const contextBars = extractProgressionFromEvents();
+      const raw = suggestNextChordsLocal(contextBars, tuning, seed, 8, 'All');
+      if (!scalePcs || scalePcs.size === 0) return raw.slice(0, 4);
+      const inScale = raw.filter((s) =>
+        scalePcs.has(normalizePitchClass12(Math.round(s.rootQuarterStep / 2)))
+      );
+      return (inScale.length >= 4 ? inScale : [...inScale, ...raw.filter((s) => !inScale.includes(s))]).slice(0, 4);
+    },
+    [extractProgressionFromEvents, scalePcs, tuning]
+  );
+
+  const handleGridContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('[data-note-id]')) return;
+    e.preventDefault();
+    const el = gridRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width - 1, e.clientX - rect.left));
+    const rawTick = relX / pxPerTick;
+    const targetTick = snapEnabled
+      ? Math.floor(rawTick / quantizeTicks) * quantizeTicks
+      : Math.max(0, Math.round(rawTick));
+    const menuWidth = 280;
+    const menuHeight = 290;
+    const x = Math.min(window.innerWidth - menuWidth - 12, Math.max(12, e.clientX));
+    const y = Math.min(window.innerHeight - menuHeight - 12, Math.max(12, e.clientY));
+    const seed = Math.floor(Math.random() * 100);
+    setChordMenu({
+      x,
+      y,
+      targetTick,
+      suggestions: buildLocalChordSuggestions(seed),
+      loadingOnline: false,
+      error: null,
+      seed,
+      sourceLabel: 'offline',
+    });
+  };
+
+  const handleRefreshChordMenuOnline = async () => {
+    if (!chordMenu) return;
+    setChordMenu((prev) => (prev ? { ...prev, loadingOnline: true, error: null } : null));
+    try {
+      const contextBars = extractProgressionFromEvents();
+      const online = await fetchAiChordSuggestions({
+        mode: 'next',
+        currentBars: contextBars,
+        genre: 'Pop',
+        mood: 'Emotional',
+        scaleName: guideScaleObj?.name ?? 'C Major',
+        targetRootLabel: getQuarterToneMeta(effectiveRootQS).shortName,
+        targetRootQuarterStep: effectiveRootQS,
+        tuning,
+        count: 4,
+        avoidSymbols: chordMenu.suggestions.map((s) => s.symbol),
+      });
+      setChordMenu((prev) =>
+        prev
+          ? {
+              ...prev,
+              suggestions: online.slice(0, 4),
+              loadingOnline: false,
+              sourceLabel: 'online',
+              error: null,
+            }
+          : null
+      );
+    } catch (err) {
+      setChordMenu((prev) =>
+        prev
+          ? {
+              ...prev,
+              loadingOnline: false,
+              error: isFa
+                ? 'سرویس آنلاین در دسترس نیست؛ از پیشنهادهای هوشمند آفلاین استفاده کنید.'
+                : err instanceof Error
+                ? err.message
+                : 'Online AI unavailable.',
+            }
+          : null
+      );
+    }
+  };
+
+  const handleInsertSuggestedChord = (option: SuggestedChordOption, startTick: number) => {
+    const voiced = buildChordVoicing(
+      option.rootQuarterStep,
+      option.quality,
+      tuning,
+      4,
+      option.inversion,
+      option.bassQuarterStep
+    );
+    const dur = Math.max(MIDI_PPQ, Math.round(beatsPerBar * MIDI_PPQ * 0.5));
+    const newNotes: MidiNoteEvent[] = voiced.map((n, idx) => ({
+      id: `ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      barId: 'ai-chord',
+      midi: Math.max(24, Math.min(96, n.midi)),
+      centOffset: n.centOffset,
+      startTick,
+      durationTick: dur,
+      velocity: idx === 0 ? 98 : 88,
+      channel: 0,
+      noteLabel: formatMidiPitch(n.midi, n.centOffset),
+    }));
+    const merged = [...eventsRef.current, ...newNotes].sort(
+      (a, b) => a.startTick - b.startTick || a.midi - b.midi
+    );
+    pushUndoSnapshot();
+    onUpdateEvents(merged);
+    setSelectedIds(new Set(newNotes.map((n) => n.id)));
+    audioEngine.playChord(voiced, instrument, 92, 1.1);
+    setChordMenu(null);
+  };
+
+  const primarySelectedId = useMemo(() => {
+    for (const id of selectedIds) {
+      if (events.some((e) => e.id === id)) return id;
+    }
+    return null;
+  }, [selectedIds, events]);
+
+  const selectedNote = useMemo(
+    () => (primarySelectedId ? events.find((e) => e.id === primarySelectedId) ?? null : null),
+    [events, primarySelectedId]
+  );
+
+  const selectedCount = useMemo(
+    () => events.filter((e) => selectedIds.has(e.id)).length,
+    [events, selectedIds]
+  );
+
+  // Keyboard shortcuts: Delete/Backspace deletes all selected notes; Escape clears selection
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
+        e.preventDefault();
+        pushUndoSnapshot();
+        const filtered = eventsRef.current.filter((n) => !selectedIds.has(n.id));
+        onUpdateEvents(filtered);
+        setSelectedIds(new Set());
+      } else if (e.key === 'Escape') {
+        if (chordMenu) setChordMenu(null);
+        else if (selectedIds.size > 0) setSelectedIds(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedIds, chordMenu, onUpdateEvents, handleUndo, pushUndoSnapshot]);
+
   const midiBinarySummary = useMemo(() => {
-    const bytes = encodeMidiFile({ events, bpm, timeSignature, microtonalMode });
+    const bytes = encodeMidiFile({ events, bpm: rollBpm, timeSignature, microtonalMode });
     return inspectMidiBinary(bytes);
-  }, [events, bpm, timeSignature, microtonalMode]);
+  }, [events, rollBpm, timeSignature, microtonalMode]);
 
   const { minMidi, maxMidi, totalTicks } = useMemo(() => {
-    if (events.length === 0) {
-      return { minMidi: 48, maxMidi: 76, totalTicks: MIDI_PPQ * 8 };
+    let min = 48;
+    let max = 76;
+    const configuredTicks = Math.max(barTicks, rollBarsLength * barTicks);
+    let endMax = configuredTicks;
+    if (events.length > 0) {
+      min = 127;
+      max = 0;
+      for (const e of events) {
+        if (e.midi < min) min = e.midi;
+        if (e.midi > max) max = e.midi;
+        if (e.startTick + e.durationTick > endMax) endMax = e.startTick + e.durationTick;
+      }
     }
-    let min = 127;
-    let max = 0;
-    let endMax = MIDI_PPQ * 4;
-    for (const e of events) {
-      if (e.midi < min) min = e.midi;
-      if (e.midi > max) max = e.midi;
-      if (e.startTick + e.durationTick > endMax) endMax = e.startTick + e.durationTick;
+    for (const h of liveHeldNotes) {
+      if (h.midi < min) min = h.midi;
+      if (h.midi > max) max = h.midi;
+    }
+    if (rollRecording) {
+      endMax = Math.max(endMax, playheadTick + MIDI_PPQ * 8);
+    } else {
+      endMax = Math.max(endMax, playheadTick + MIDI_PPQ * 2);
     }
     return {
       minMidi: Math.max(24, min - 3),
       maxMidi: Math.min(96, max + 3),
-      totalTicks: Math.max(MIDI_PPQ * 4, endMax),
+      totalTicks: Math.max(configuredTicks, endMax),
     };
-  }, [events]);
+  }, [events, liveHeldNotes, rollRecording, playheadTick, barTicks, rollBarsLength]);
 
   const pitchRows = useMemo(() => {
     const rows: number[] = [];
@@ -88,10 +581,302 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     return rows;
   }, [minMidi, maxMidi]);
 
-  const handlePatchNote = (id: string, patch: Partial<MidiNoteEvent>) => {
+  const totalBeats = Math.ceil(totalTicks / MIDI_PPQ);
+  const effectiveTicks = totalBeats * MIDI_PPQ;
+  const pxPerBeat = Math.round(68 * zoomX);
+  const gridWidthPx = Math.max(480, totalBeats * pxPerBeat);
+  const pxPerTick = gridWidthPx / effectiveTicks;
+  const totalDurationSec = (effectiveTicks / MIDI_PPQ) * (60 / rollBpm);
+
+  const playMetronomeClick = useCallback((isDownbeat: boolean) => {
+    try {
+      if (!metroCtxRef.current) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        metroCtxRef.current = new AudioCtx();
+      }
+      const ctx = metroCtxRef.current;
+      if (ctx.state === 'suspended') void ctx.resume();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = isDownbeat ? 1180 : 820;
+      gain.gain.setValueAtTime(isDownbeat ? 0.2 : 0.11, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.045);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.05);
+    } catch {
+      // Ignore audio click failures
+    }
+  }, []);
+
+  const stopRaf = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const finalizeRecording = useCallback(() => {
+    const nowWall = performance.now();
+    const ticksPerMs = (rollBpmRef.current * MIDI_PPQ) / 60_000;
+    const endTick = recOriginTickRef.current + (nowWall - recOriginWallRef.current) * ticksPerMs;
+    const holds = Array.from(recHoldsRef.current.values());
+    if (holds.length > 0) {
+      const finalized: MidiNoteEvent[] = holds.map((h) => ({
+        id: h.tempId,
+        barId: 'recorded',
+        midi: h.midi,
+        centOffset: 0,
+        startTick: Math.max(0, Math.round(h.startTick)),
+        durationTick: Math.max(60, Math.round(endTick - h.startTick)),
+        velocity: h.velocity,
+        channel: 0,
+        noteLabel: formatMidiPitch(h.midi, 0),
+      }));
+      const merged = [...eventsRef.current, ...finalized].sort(
+        (a, b) => a.startTick - b.startTick || a.midi - b.midi
+      );
+      eventsRef.current = merged;
+      onUpdateEvents(merged);
+    }
+    recHoldsRef.current.clear();
+    setLiveHeldNotes([]);
+    setRollRecording(false);
+    recordingRef.current = false;
+  }, [onUpdateEvents]);
+
+  const stopRoll = useCallback(() => {
+    stopRaf();
+    if (recordingRef.current) {
+      finalizeRecording();
+    }
+    setRollPlaying(false);
+    setActiveNoteIds(new Set());
+    audioEngine.stopAll();
+    setPlayheadTick(0);
+    prevTickRef.current = 0;
+    playStartTickRef.current = 0;
+    lastMetroBeatRef.current = -1;
+  }, [finalizeRecording, stopRaf]);
+
+  const pauseRoll = useCallback(() => {
+    stopRaf();
+    if (recordingRef.current) {
+      finalizeRecording();
+    }
+    setRollPlaying(false);
+    setActiveNoteIds(new Set());
+    audioEngine.stopAll();
+    playStartTickRef.current = prevTickRef.current;
+  }, [finalizeRecording, stopRaf]);
+
+  // Smooth playback loop with live Swing timing
+  useEffect(() => {
+    if (!rollPlaying && !rollRecording) return;
+
+    const stepFrame = (now: number) => {
+      const ticksPerMs = (rollBpmRef.current * MIDI_PPQ) / 60_000;
+      let curTick = playStartTickRef.current + (now - playStartWallRef.current) * ticksPerMs;
+
+      if (!recordingRef.current) {
+        const list = eventsRef.current;
+        const contentEnd =
+          list.length > 0
+            ? Math.max(MIDI_PPQ * 4, ...list.map((e) => e.startTick + e.durationTick))
+            : MIDI_PPQ * 8;
+        const roundedLoopEnd = Math.ceil(contentEnd / MIDI_PPQ) * MIDI_PPQ;
+
+        if (curTick >= roundedLoopEnd) {
+          if (loopRef.current) {
+            curTick = curTick % roundedLoopEnd;
+            playStartWallRef.current = now;
+            playStartTickRef.current = curTick;
+            prevTickRef.current = -1;
+            lastMetroBeatRef.current = -1;
+          } else {
+            stopRoll();
+            return;
+          }
+        }
+      }
+
+      const prevTick = prevTickRef.current;
+
+      const curBeat = Math.floor(curTick / MIDI_PPQ);
+      if (metroRef.current && curBeat !== lastMetroBeatRef.current && curBeat >= 0) {
+        lastMetroBeatRef.current = curBeat;
+        const isDownbeat = Math.round(curBeat % beatsPerBar) === 0;
+        playMetronomeClick(isDownbeat);
+      }
+
+      if (rollPlaying) {
+        const list = eventsRef.current;
+        const playingIds = new Set<string>();
+        const msPerTick = 60_000 / (rollBpmRef.current * MIDI_PPQ);
+        const swingVal = rollSwingRef.current;
+        for (const ev of list) {
+          const barIndex = Math.floor(ev.startTick / barTicks);
+          const barStart = barIndex * barTicks;
+          const swungStart =
+            swingVal > 0
+              ? barStart + applySwingToTick(ev.startTick - barStart, swingVal)
+              : ev.startTick;
+          if (swungStart > prevTick && swungStart <= curTick) {
+            const durSec = Math.max(0.08, (ev.durationTick * msPerTick) / 1000);
+            audioEngine.triggerNote(ev.midi, ev.centOffset, instrumentRef.current, ev.velocity, durSec);
+            void sendRawMidiBytes([0x90 | (ev.channel & 0x0f), ev.midi, ev.velocity]);
+            window.setTimeout(() => {
+              void sendRawMidiBytes([0x80 | (ev.channel & 0x0f), ev.midi, 0]);
+            }, durSec * 1000);
+          }
+          if (curTick >= swungStart && curTick < swungStart + ev.durationTick) {
+            playingIds.add(ev.id);
+          }
+        }
+        setActiveNoteIds(playingIds);
+      }
+
+      prevTickRef.current = curTick;
+      setPlayheadTick(curTick);
+
+      const scroller = scrollContainerRef.current;
+      if (scroller) {
+        const playheadX = 64 + (curTick / MIDI_PPQ) * pxPerBeat;
+        const viewRight = scroller.scrollLeft + scroller.clientWidth - 90;
+        if (playheadX > viewRight || playheadX < scroller.scrollLeft) {
+          scroller.scrollLeft = Math.max(0, playheadX - scroller.clientWidth * 0.25);
+        }
+      }
+
+      rafRef.current = requestAnimationFrame(stepFrame);
+    };
+
+    rafRef.current = requestAnimationFrame(stepFrame);
+    return () => stopRaf();
+  }, [rollPlaying, rollRecording, beatsPerBar, barTicks, playMetronomeClick, stopRaf, stopRoll]);
+
+  useEffect(() => {
+    return () => stopRaf();
+  }, [stopRaf]);
+
+  // Unlimited live recording subscriber
+  useEffect(() => {
+    const unsub = addMidiInputListener((ev) => {
+      if (!recordingRef.current || typeof ev.note !== 'number') return;
+      const nowWall = performance.now();
+      const ticksPerMs = (rollBpmRef.current * MIDI_PPQ) / 60_000;
+      const curTick = Math.max(
+        0,
+        recOriginTickRef.current + (nowWall - recOriginWallRef.current) * ticksPerMs
+      );
+
+      if (ev.type === 'noteon') {
+        if (recHoldsRef.current.has(ev.note)) return;
+        const hold: RecordingNoteHold = {
+          midi: ev.note,
+          velocity: Math.max(25, Math.min(127, ev.velocity ?? 96)),
+          startTick: curTick,
+          tempId: `rec-${Date.now()}-${ev.note}-${Math.random().toString(36).slice(2, 5)}`,
+        };
+        recHoldsRef.current.set(ev.note, hold);
+        setLiveHeldNotes(Array.from(recHoldsRef.current.values()));
+      } else if (ev.type === 'noteoff') {
+        const hold = recHoldsRef.current.get(ev.note);
+        if (!hold) return;
+        recHoldsRef.current.delete(ev.note);
+        setLiveHeldNotes(Array.from(recHoldsRef.current.values()));
+        const finished: MidiNoteEvent = {
+          id: hold.tempId,
+          barId: 'recorded',
+          midi: hold.midi,
+          centOffset: 0,
+          startTick: Math.round(hold.startTick),
+          durationTick: Math.max(60, Math.round(curTick - hold.startTick)),
+          velocity: hold.velocity,
+          channel: 0,
+          noteLabel: formatMidiPitch(hold.midi, 0),
+        };
+        const nextEvents = [...eventsRef.current, finished].sort(
+          (a, b) => a.startTick - b.startTick || a.midi - b.midi
+        );
+        eventsRef.current = nextEvents;
+        onUpdateEvents(nextEvents);
+      }
+    });
+    return unsub;
+  }, [onUpdateEvents]);
+
+  const handleTogglePlay = () => {
+    if (rollRecording) {
+      stopRoll();
+      return;
+    }
+    if (rollPlaying) {
+      pauseRoll();
+      return;
+    }
+    playStartWallRef.current = performance.now();
+    playStartTickRef.current = playheadTick;
+    prevTickRef.current = playheadTick - 1;
+    lastMetroBeatRef.current = -1;
+    setRollPlaying(true);
+  };
+
+  const handleToggleRecord = () => {
+    if (rollRecording) {
+      stopRoll();
+      return;
+    }
+    if (!overdubEnabled) {
+      eventsRef.current = [];
+      onUpdateEvents([]);
+      setPlayheadTick(0);
+      playStartTickRef.current = 0;
+    }
+    const startTick = overdubEnabled ? playheadTick : 0;
+    const nowWall = performance.now();
+    recOriginWallRef.current = nowWall;
+    recOriginTickRef.current = startTick;
+    playStartWallRef.current = nowWall;
+    playStartTickRef.current = startTick;
+    prevTickRef.current = startTick - 1;
+    lastMetroBeatRef.current = -1;
+    recHoldsRef.current.clear();
+    setLiveHeldNotes([]);
+    recordingRef.current = true;
+    setRollRecording(true);
+    setRollPlaying(true);
+  };
+
+  const handleSeekRuler = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const rawTick = relX / pxPerTick;
+    const targetTick = snapEnabled
+      ? Math.max(0, Math.round(rawTick / quantizeTicks) * quantizeTicks)
+      : Math.max(0, Math.round(rawTick));
+    setPlayheadTick(targetTick);
+    prevTickRef.current = targetTick - 1;
+    playStartTickRef.current = targetTick;
+    playStartWallRef.current = performance.now();
+    lastMetroBeatRef.current = -1;
+    if (rollRecording) {
+      recOriginTickRef.current = targetTick;
+      recOriginWallRef.current = performance.now();
+    }
+  };
+
+  const handlePatchSelected = (patch: Partial<MidiNoteEvent>) => {
+    const targets = selectedIds.size > 0 ? selectedIds : selectedNote ? new Set([selectedNote.id]) : new Set<string>();
+    if (targets.size === 0) return;
     onUpdateEvents(
       events.map((e) => {
-        if (e.id !== id) return e;
+        if (!targets.has(e.id)) return e;
         const next = { ...e, ...patch };
         next.noteLabel = formatMidiPitch(next.midi, next.centOffset);
         return next;
@@ -99,28 +884,51 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     );
   };
 
-  const handleDeleteNote = (id: string) => {
-    const filtered = events.filter((e) => e.id !== id);
-    onUpdateEvents(filtered);
-    if (selectedId === id) {
-      setSelectedId(filtered[0]?.id ?? null);
-    }
+  const handleShiftPitchSelected = (delta: number) => {
+    if (selectedIds.size === 0) return;
+    onUpdateEvents(
+      events.map((e) => {
+        if (!selectedIds.has(e.id)) return e;
+        const nextMidi = Math.max(24, Math.min(96, e.midi + delta));
+        return { ...e, midi: nextMidi, noteLabel: formatMidiPitch(nextMidi, e.centOffset) };
+      })
+    );
   };
 
-  const handleQuantizeEighths = () => {
-    const grid = MIDI_PPQ / 2;
+  const handleDeleteNote = (id: string) => {
+    pushUndoSnapshot();
+    const idsToRemove = selectedIds.has(id) && selectedIds.size > 1 ? selectedIds : new Set([id]);
+    const filtered = events.filter((e) => !idsToRemove.has(e.id));
+    onUpdateEvents(filtered);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      idsToRemove.forEach((rid) => next.delete(rid));
+      return next;
+    });
+  };
+
+  const handleApplyQuantize = () => {
+    pushUndoSnapshot();
+    const grid = quantizeTicks;
+    const onlySelected = selectedIds.size > 1;
     onUpdateEvents(
-      events.map((e) => ({
-        ...e,
-        startTick: Math.round(e.startTick / grid) * grid,
-        durationTick: Math.max(120, Math.round(e.durationTick / grid) * grid),
-      }))
+      events.map((e) => {
+        if (onlySelected && !selectedIds.has(e.id)) return e;
+        return {
+          ...e,
+          startTick: Math.max(0, Math.round(e.startTick / grid) * grid),
+          durationTick: Math.max(60, Math.round(e.durationTick / grid) * grid),
+        };
+      })
     );
   };
 
   const handleHumanizeVelocity = () => {
+    pushUndoSnapshot();
+    const onlySelected = selectedIds.size > 1;
     onUpdateEvents(
       events.map((e, idx) => {
+        if (onlySelected && !selectedIds.has(e.id)) return e;
         const offset = ((idx * 17) % 15) - 7;
         return {
           ...e,
@@ -130,17 +938,30 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     );
   };
 
+  const handleClearRoll = () => {
+    stopRoll();
+    if (eventsRef.current.length > 0) pushUndoSnapshot();
+    onUpdateEvents([]);
+    setSelectedIds(new Set());
+  };
+
   const handleScanPorts = async () => {
     try {
       const ports = await listMidiOutputs();
       setMidiPorts(ports);
       setPortStatusMsg(
         ports.length > 0
-          ? `Found ${ports.length} MIDI output port(s).`
+          ? isFa
+            ? `${ports.length} پورت خروجی میدی پیدا شد.`
+            : `Found ${ports.length} MIDI output port(s).`
+          : isFa
+          ? 'پورت سخت‌افزاری یا مجازی میدی یافت نشد.'
           : 'No hardware/virtual MIDI ports detected (install loopMIDI on Windows or IAC Driver on macOS to route live to DAWs).'
       );
     } catch (err) {
-      setPortStatusMsg(`MIDI scan unavailable: ${String(err)}`);
+      setPortStatusMsg(
+        isFa ? `جستجوی پورت در دسترس نیست: ${String(err)}` : `MIDI scan unavailable: ${String(err)}`
+      );
     }
   };
 
@@ -148,16 +969,16 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     try {
       const name = await connectMidiOutput(port);
       setConnectedPortName(name);
-      setPortStatusMsg(`Connected to ${name}.`);
+      setPortStatusMsg(isFa ? `متصل به ${name}` : `Connected to ${name}.`);
     } catch (err) {
-      setPortStatusMsg(`Connection failed: ${String(err)}`);
+      setPortStatusMsg(isFa ? `اتصال ناموفق: ${String(err)}` : `Connection failed: ${String(err)}`);
     }
   };
 
   const handleDisconnect = async () => {
     await disconnectMidiOutput();
     setConnectedPortName(null);
-    setPortStatusMsg('Disconnected MIDI output.');
+    setPortStatusMsg(isFa ? 'اتصال خروجی میدی قطع شد.' : 'Disconnected MIDI output.');
   };
 
   const handleSendTestMidi = async () => {
@@ -169,123 +990,779 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     }, 450);
   };
 
-  const totalBeats = Math.ceil(totalTicks / MIDI_PPQ);
-  const gridWidthPx = Math.max(720, totalBeats * 68);
-  const rowHeight = 20;
+  // Grid Marquee Selection & Click-to-Insert
+  const handleGridPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('[data-note-id]')) return;
+    const el = gridRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    el.setPointerCapture(e.pointerId);
+    const state: MarqueeState = {
+      startX: x,
+      startY: y,
+      curX: x,
+      curY: y,
+      active: false,
+      additive: e.shiftKey,
+      baseSelection: e.shiftKey ? new Set(selectedIds) : new Set(),
+    };
+    marqueeRef.current = state;
+    setMarquee(state);
+  };
+
+  const handleGridPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const m = marqueeRef.current;
+    if (!m) return;
+    const el = gridRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    const moved = Math.abs(x - m.startX) > 6 || Math.abs(y - m.startY) > 6;
+    const next: MarqueeState = { ...m, curX: x, curY: y, active: m.active || moved };
+    marqueeRef.current = next;
+    setMarquee(next);
+
+    if (next.active) {
+      const leftPx = Math.min(next.startX, next.curX);
+      const rightPx = Math.max(next.startX, next.curX);
+      const topPx = Math.min(next.startY, next.curY);
+      const botPx = Math.max(next.startY, next.curY);
+      const hits = new Set(next.baseSelection);
+      for (const ev of eventsRef.current) {
+        const rowIdx = maxMidi - ev.midi;
+        const noteTop = rowIdx * rowHeight + 2;
+        const noteBot = noteTop + rowHeight - 4;
+        const noteLeft = ev.startTick * pxPerTick;
+        const noteRight = (ev.startTick + ev.durationTick) * pxPerTick;
+        if (noteRight >= leftPx && noteLeft <= rightPx && noteBot >= topPx && noteTop <= botPx) {
+          hits.add(ev.id);
+        }
+      }
+      setSelectedIds(hits);
+    }
+  };
+
+  const handleGridPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const m = marqueeRef.current;
+    if (!m) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    if (m.active) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 40);
+    }
+    marqueeRef.current = null;
+    setMarquee(null);
+  };
+
+  const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) return;
+    if ((e.target as HTMLElement).closest('[data-note-id]')) return;
+    const el = gridRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width - 1, e.clientX - rect.left));
+    const relY = Math.max(0, Math.min(rect.height - 1, e.clientY - rect.top));
+    const rowIdx = Math.floor(relY / rowHeight);
+    const midi = Math.max(minMidi, Math.min(maxMidi, maxMidi - rowIdx));
+    const rawTick = relX / pxPerTick;
+    const startTick = snapEnabled
+      ? Math.floor(rawTick / quantizeTicks) * quantizeTicks
+      : Math.max(0, Math.round(rawTick));
+
+    const newNote: MidiNoteEvent = {
+      id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      barId: 'manual',
+      midi,
+      centOffset: 0,
+      startTick,
+      durationTick: Math.max(120, quantizeTicks),
+      velocity: 92,
+      channel: 0,
+      noteLabel: formatMidiPitch(midi, 0),
+    };
+    pushUndoSnapshot();
+    onUpdateEvents([...events, newNote]);
+    setSelectedIds(new Set([newNote.id]));
+    audioEngine.triggerNote(midi, 0, instrument, 92, 0.45);
+  };
+
+  const handleNotePointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    ev: MidiNoteEvent,
+    mode: 'move' | 'resize'
+  ) => {
+    if (e.button === 2) return;
+    e.stopPropagation();
+
+    let nextSelection: Set<string>;
+    if (e.shiftKey) {
+      nextSelection = new Set(selectedIds);
+      if (nextSelection.has(ev.id)) {
+        nextSelection.delete(ev.id);
+      } else {
+        nextSelection.add(ev.id);
+      }
+      setSelectedIds(nextSelection);
+      if (!nextSelection.has(ev.id)) return;
+    } else if (selectedIds.has(ev.id)) {
+      nextSelection = new Set(selectedIds);
+    } else {
+      nextSelection = new Set([ev.id]);
+      setSelectedIds(nextSelection);
+    }
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const origins = new Map<string, { startTick: number; durationTick: number; midi: number }>();
+    for (const item of events) {
+      if (nextSelection.has(item.id)) {
+        origins.set(item.id, {
+          startTick: item.startTick,
+          durationTick: item.durationTick,
+          midi: item.midi,
+        });
+      }
+    }
+
+    pushUndoSnapshot();
+    dragRef.current = {
+      mode,
+      anchorId: ev.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origins,
+      moved: false,
+      lastAuditionMidi: ev.midi,
+    };
+    audioEngine.triggerNote(ev.midi, ev.centOffset, instrument, ev.velocity, 0.4);
+  };
+
+  const handleNotePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
+    if (!drag.moved) return;
+
+    const anchorOrigin = drag.origins.get(drag.anchorId);
+    if (!anchorOrigin) return;
+
+    if (drag.mode === 'move') {
+      const rawDeltaTicks = dx / pxPerTick;
+      const deltaTicks = snapEnabled
+        ? Math.round((anchorOrigin.startTick + rawDeltaTicks) / quantizeTicks) * quantizeTicks -
+          anchorOrigin.startTick
+        : Math.round(rawDeltaTicks);
+      const deltaRows = Math.round(dy / rowHeight);
+      const anchorNextMidi = Math.max(24, Math.min(96, anchorOrigin.midi - deltaRows));
+      if (anchorNextMidi !== drag.lastAuditionMidi) {
+        drag.lastAuditionMidi = anchorNextMidi;
+        audioEngine.triggerNote(anchorNextMidi, 0, instrument, 84, 0.28);
+      }
+
+      onUpdateEvents(
+        events.map((n) => {
+          const orig = drag.origins.get(n.id);
+          if (!orig) return n;
+          const nextStart = Math.max(0, orig.startTick + deltaTicks);
+          const nextMidi = Math.max(24, Math.min(96, orig.midi - deltaRows));
+          return {
+            ...n,
+            startTick: nextStart,
+            midi: nextMidi,
+            noteLabel: formatMidiPitch(nextMidi, n.centOffset),
+          };
+        })
+      );
+    } else {
+      const rawDeltaTicks = dx / pxPerTick;
+      const targetAnchorDur = snapEnabled
+        ? Math.round((anchorOrigin.durationTick + rawDeltaTicks) / quantizeTicks) * quantizeTicks
+        : Math.round(anchorOrigin.durationTick + rawDeltaTicks);
+      const durDelta = targetAnchorDur - anchorOrigin.durationTick;
+
+      onUpdateEvents(
+        events.map((n) => {
+          const orig = drag.origins.get(n.id);
+          if (!orig) return n;
+          return { ...n, durationTick: Math.max(60, orig.durationTick + durDelta) };
+        })
+      );
+    }
+  };
+
+  const handleNotePointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (dragRef.current) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      dragRef.current = null;
+    }
+  };
+
+  const curBar = Math.floor(playheadTick / barTicks) + 1;
+  const remAfterBar = playheadTick % barTicks;
+  const curBeat = Math.floor(remAfterBar / MIDI_PPQ) + 1;
+  const curSubTick = Math.floor(remAfterBar % MIDI_PPQ);
+  const elapsedSec = (playheadTick / MIDI_PPQ) * (60 / rollBpm);
+  const playheadLeftPct = Math.min(100, (playheadTick / effectiveTicks) * 100);
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-      <section className="xl:col-span-8 liquid-glass rounded-2xl p-5 flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+      <section className="xl:col-span-8 liquid-glass rounded-2xl p-5 flex flex-col gap-3.5">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-white/10">
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">Piano Roll &amp; Microtonal MIDI Editor</h2>
-            <p className="text-xs text-slate-400">
-              Neon Green = Standard 12-TET · Orange-Red = Microtonal Koron/Sori Pitch-Bend
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t.pianoRollTitle}
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {isFa
+                ? 'روی فضای خالی بکشید تا چند نت را گروهی انتخاب کنید · کلیک راست روی صفحه خالی = ۴ آکورد پیشنهادی هوشمند · نوار پایین برای تنظیم شدت هر نت.'
+                : 'Drag empty grid to box-select · Right-click empty grid for 4 smart AI chords · Drag bars below to edit velocity.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {selectedCount > 1 && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="px-2.5 py-1.5 rounded-lg bg-[#38BDF8]/15 border border-[#0284C7]/40 dark:border-[#38BDF8]/50 text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold"
+              >
+                {isFa ? `${selectedCount} نت انتخاب شده · لغو` : `${selectedCount} selected · Clear`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title={isFa ? 'برگرداندن آخرین تغییر' : 'Undo (Ctrl+Z)'}
+              className="glass-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium disabled:opacity-40"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>{isFa ? 'بازگردانی' : 'Undo'}</span>
+            </button>
             <button
               type="button"
               onClick={onRegenerateFromProgression}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-slate-200 text-xs font-medium"
+              className="glass-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Sync from Progression
+              {t.syncFromProgression}
             </button>
             <button
               type="button"
-              onClick={handleQuantizeEighths}
-              className="px-2.5 py-1.5 rounded-lg bg-black/40 hover:bg-white/10 border border-white/12 text-slate-200 text-xs"
+              onClick={handleClearRoll}
+              className="px-2.5 py-1.5 rounded-lg bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/35 text-rose-700 dark:text-rose-300 text-xs font-medium"
             >
-              Quantize 1/8
-            </button>
-            <button
-              type="button"
-              onClick={handleHumanizeVelocity}
-              className="px-2.5 py-1.5 rounded-lg bg-black/40 hover:bg-white/10 border border-white/12 text-slate-200 text-xs"
-            >
-              Humanize Vel
+              {isFa ? 'پاک کردن' : 'Clear'}
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-white/12 rounded-xl bg-black/45">
+        {/* Transport, Snap, Swing & Quantize Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 rounded-xl bg-slate-100/95 dark:bg-black/50 border border-slate-300 dark:border-white/12 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleTogglePlay}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-all duration-100 ${
+                rollPlaying && !rollRecording
+                  ? 'glass-btn-neon'
+                  : 'glass-btn text-[#0284C7] dark:text-[#38BDF8]'
+              }`}
+            >
+              {rollPlaying && !rollRecording ? (
+                <Pause className="w-3.5 h-3.5" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              {rollPlaying && !rollRecording
+                ? isFa
+                  ? 'مکث'
+                  : 'Pause'
+                : isFa
+                ? 'پخش'
+                : 'Play'}
+            </button>
+
+            <button
+              type="button"
+              onClick={stopRoll}
+              className="glass-btn p-1.5 rounded-lg text-slate-800 dark:text-slate-200"
+              title={isFa ? 'توقف و بازگشت به ابتدا' : 'Stop & reset'}
+            >
+              <Square className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleRecord}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-all duration-100 ${
+                rollRecording
+                  ? 'bg-rose-600 text-white shadow-[0_0_18px_rgba(225,29,72,0.7)] animate-pulse'
+                  : 'bg-rose-500/15 border border-rose-500/45 text-rose-700 dark:text-rose-300 hover:bg-rose-500/25'
+              }`}
+              title={isFa ? 'ضبط نامحدود تا زدن توقف' : 'Unlimited recording until Stop'}
+            >
+              <Circle className="w-3 h-3 fill-current" />
+              {rollRecording ? (isFa ? 'در حال ضبط...' : 'REC') : isFa ? 'ضبط' : 'Record'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLoopEnabled((v) => !v)}
+              className={`p-1.5 rounded-lg border transition-colors duration-100 ${
+                loopEnabled
+                  ? 'bg-[#EC4899]/18 border-[#DB2777]/50 dark:border-[#EC4899]/55 text-[#DB2777] dark:text-[#EC4899]'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/10 text-slate-600 dark:text-slate-400'
+              }`}
+              title={isFa ? 'تکرار حلقه' : 'Toggle Loop'}
+            >
+              <Repeat className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMetronomeOn((v) => !v)}
+              className={`px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors duration-100 ${
+                metronomeOn
+                  ? 'bg-amber-400/25 border-amber-500/60 text-amber-800 dark:text-amber-300'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/10 text-slate-700 dark:text-slate-400'
+              }`}
+              title={isFa ? 'مترونوم هنگام پخش و ضبط' : 'Toggle Metronome Click'}
+            >
+              {isFa ? 'مترونوم' : 'Click'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOverdubEnabled((v) => !v)}
+              className={`px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors duration-100 ${
+                overdubEnabled
+                  ? 'bg-[#38BDF8]/18 border-[#0284C7]/50 dark:border-[#38BDF8]/45 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/10 text-slate-700 dark:text-slate-400'
+              }`}
+              title={isFa ? 'ضبط روی نت‌های قبلی' : 'Overdub onto existing notes'}
+            >
+              {isFa ? 'اورداب' : 'Overdub'}
+            </button>
+
+            {/* Snap to Grid Toggle Button (آهن ربا) */}
+            <button
+              type="button"
+              onClick={() => setSnapEnabled((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all duration-100 ${
+                snapEnabled
+                  ? 'bg-gradient-to-r from-[#0284C7]/18 to-[#EC4899]/16 border-[#0369A1]/60 dark:border-[#38BDF8]/55 text-[#0369A1] dark:text-[#38BDF8]'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/10 text-slate-600 dark:text-slate-400'
+              }`}
+              title={
+                isFa
+                  ? 'روشن یا خاموش کردن حالت آهن ربا برای چسبیدن نت‌ها'
+                  : 'Toggle Snap to Grid for placing, moving, and resizing notes'
+              }
+            >
+              <Magnet className="w-3 h-3" />
+              <span>{isFa ? (snapEnabled ? 'آهن ربا: روشن' : 'آهن ربا: خاموش') : snapEnabled ? 'Snap: ON' : 'Snap: OFF'}</span>
+            </button>
+          </div>
+
+          {/* Scale Highlight Guide Selector */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Music2 className="w-3.5 h-3.5 text-[#0369A1] dark:text-[#38BDF8]" />
+            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+              {isFa ? 'گام راهنما:' : 'Scale Guide:'}
+            </span>
+            <select
+              aria-label={isFa ? 'انتخاب گام راهنما' : 'Select scale guide'}
+              value={guideScaleId}
+              onChange={(e) => setGuideScaleId(e.target.value)}
+              className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-[#0369A1] dark:text-[#38BDF8] font-semibold rounded-lg px-2 py-1 text-[11px] max-w-[155px]"
+            >
+              <option value="follow">{isFa ? 'پیروی از گام فعال' : 'Follow Active'}</option>
+              <option value="off">{isFa ? 'خاموش (بدون هایلایت)' : 'Off'}</option>
+              {ALL_SCALES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {isFa ? s.persianName : s.name}
+                </option>
+              ))}
+            </select>
+            {guideScaleId !== 'follow' && guideScaleId !== 'off' && (
+              <select
+                aria-label={isFa ? 'نوت ریشه گام راهنما' : 'Scale guide root'}
+                value={guideRootQS}
+                onChange={(e) => setGuideRootQS(Number(e.target.value))}
+                className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-slate-900 dark:text-slate-100 font-semibold rounded-lg px-1.5 py-1 text-[11px]"
+              >
+                {SELECTABLE_ROOTS.map((r) => (
+                  <option key={r.quarterStep} value={r.quarterStep}>
+                    {isFa ? `${r.label} (${r.persianLabel})` : r.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* Live Coordinates, Tempo & Swing */}
+          <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
+            <div
+              dir="ltr"
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-black/70 border border-slate-300 dark:border-white/15 text-[#0284C7] dark:text-[#38BDF8] font-bold tracking-wider"
+            >
+              {String(curBar).padStart(2, '0')} : {String(curBeat).padStart(2, '0')} :{' '}
+              {String(curSubTick).padStart(3, '0')}
+            </div>
+            <div
+              dir="ltr"
+              className={`px-2 py-1 rounded-lg border text-[11px] ${
+                rollRecording
+                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-700 dark:text-rose-200 font-semibold'
+                  : 'bg-white dark:bg-black/60 border-slate-300 dark:border-white/12 text-slate-800 dark:text-slate-300'
+              }`}
+            >
+              {formatTimeSec(elapsedSec)}
+            </div>
+            <label className="flex items-center gap-1 text-[11px] text-slate-700 dark:text-slate-300 font-sans">
+              <span>{isFa ? 'سرعت' : 'BPM'}</span>
+              <input
+                type="number"
+                min={40}
+                max={240}
+                value={rollBpm}
+                onChange={(e) => setRollBpm(Math.max(40, Math.min(240, Number(e.target.value) || 120)))}
+                className="w-12 bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 rounded px-1.5 py-0.5 text-slate-900 dark:text-slate-100 font-mono"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 font-sans">
+              <span>{isFa ? 'سووینگ' : 'Swing'}</span>
+              <input
+                type="range"
+                min={0}
+                max={75}
+                step={1}
+                value={rollSwing}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setRollSwing(val);
+                  onChangeSwingPct?.(val);
+                }}
+                className="w-16 accent-[#EC4899]"
+              />
+              <span className="font-mono font-semibold text-[#DB2777] dark:text-[#F472B6] w-8 text-end">
+                {rollSwing}%
+              </span>
+            </label>
+          </div>
+
+          {/* Multi-Resolution Quantize Control */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-700 dark:text-slate-400">
+              {isFa ? 'کوانتایز:' : 'Quantize:'}
+            </span>
+            <select
+              aria-label={isFa ? 'انتخاب دقت کوانتایز' : 'Quantize resolution'}
+              value={quantizeId}
+              onChange={(e) => setQuantizeId(e.target.value as QuantizeOptionId)}
+              className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-[#DB2777] dark:text-[#F472B6] font-semibold rounded-lg px-2 py-1 text-[11px]"
+            >
+              {QUANTIZE_OPTIONS.map((q) => (
+                <option
+                  key={q.id}
+                  value={q.id}
+                  className="bg-white text-slate-900 dark:bg-[#0D1322] dark:text-slate-100"
+                >
+                  {isFa ? q.labelFa : q.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleApplyQuantize}
+              className="px-2.5 py-1 rounded-lg bg-[#EC4899]/18 hover:bg-[#EC4899]/28 border border-[#DB2777]/45 dark:border-[#EC4899]/50 text-[#DB2777] dark:text-[#F472B6] text-[11px] font-semibold"
+            >
+              {isFa ? 'اعمال' : 'Apply'}
+            </button>
+            <button
+              type="button"
+              onClick={handleHumanizeVelocity}
+              className="glass-btn px-2 py-1 rounded-lg text-slate-800 dark:text-slate-200 text-[11px]"
+            >
+              {t.humanizeVel}
+            </button>
+          </div>
+
+          {/* Zoom & MIDI Length Controls */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-white/10 pt-2 w-full justify-between">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                {isFa ? 'مدت پیانو رول:' : 'Length:'}
+              </span>
+              <select
+                aria-label={isFa ? 'مدت پیانو رول بر حسب میزان' : 'MIDI length in bars'}
+                value={rollBarsLength}
+                onChange={(e) => setRollBarsLength(Number(e.target.value))}
+                className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-[#0369A1] dark:text-[#38BDF8] font-semibold rounded-lg px-2 py-0.5 text-[11px]"
+              >
+                {[1, 2, 4, 8, 12, 16, 24, 32, 64].map((b) => (
+                  <option key={b} value={b} className="bg-white text-slate-900 dark:bg-[#0D1322] dark:text-slate-100">
+                    {isFa ? `${b} میزان` : `${b} bars`}
+                  </option>
+                ))}
+              </select>
+              <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums" dir="ltr">
+                ({formatTimeSec(totalDurationSec)})
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setZoomX((z) => Math.max(0.45, Math.round((z - 0.15) * 100) / 100))}
+                  className="glass-btn p-1 rounded-md text-slate-700 dark:text-slate-200"
+                  title={isFa ? 'کوچک‌نمایی افقی' : 'Zoom out'}
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="range"
+                  aria-label={isFa ? 'زوم افقی' : 'Horizontal zoom'}
+                  min={0.45}
+                  max={2.4}
+                  step={0.05}
+                  value={zoomX}
+                  onChange={(e) => setZoomX(Number(e.target.value))}
+                  className="w-20 accent-[#0369A1] dark:accent-[#38BDF8]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setZoomX((z) => Math.min(2.4, Math.round((z + 0.15) * 100) / 100))}
+                  className="glass-btn p-1 rounded-md text-slate-700 dark:text-slate-200"
+                  title={isFa ? 'بزرگ‌نمایی افقی' : 'Zoom in'}
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[10px] font-mono text-slate-600 dark:text-slate-400 w-9 text-end" dir="ltr">
+                  {Math.round(zoomX * 100)}%
+                </span>
+              </div>
+
+              <label className="flex items-center gap-1 text-[10px] text-slate-600 dark:text-slate-400">
+                <span>{isFa ? 'ارتفاع نت:' : 'Row:'}</span>
+                <input
+                  type="range"
+                  min={16}
+                  max={34}
+                  step={1}
+                  value={rowHeight}
+                  onChange={(e) => setRowHeight(Number(e.target.value))}
+                  className="w-14 accent-[#DB2777] dark:accent-[#EC4899]"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        {/* Interactive Piano Roll Grid (Resizable Viewport + High Contrast in BOTH Light & Dark Modes) */}
+        <div className="border border-slate-300 dark:border-white/15 rounded-xl bg-white dark:bg-[#090D16] shadow-inner overflow-hidden flex flex-col">
+        <div
+          ref={scrollContainerRef}
+          dir="ltr"
+          style={{ maxHeight: `${rollViewportHeight}px` }}
+          className="overflow-auto"
+        >
           <div className="flex" style={{ width: `${gridWidthPx + 64}px` }}>
-            <div className="w-16 shrink-0 border-r border-white/10 bg-black/50">
-              <div className="h-6 border-b border-white/10 text-[10px] font-mono text-slate-500 flex items-center justify-center">
-                Pitch
+            {/* Sticky Piano Key Column */}
+            <div className="w-16 shrink-0 border-r border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0E1422] sticky left-0 z-30">
+              <div className="h-6 border-b border-slate-300 dark:border-white/15 text-[10px] font-semibold text-slate-700 dark:text-slate-400 flex items-center justify-center">
+                {t.pitchHeader}
               </div>
               {pitchRows.map((m) => {
                 const pc = normalizePitchClass12(m);
-                const isC = pc === 0;
                 const oct = Math.floor(m / 12) - 1;
+                const isBlack = [1, 3, 6, 8, 10].includes(pc);
+                const inScale = scalePcs ? scalePcs.has(pc) : false;
+                const isRoot = scalePcs ? pc === rootPc12 : false;
+                const isC = pc === 0;
                 return (
-                  <div
+                  <button
                     key={m}
+                    type="button"
+                    onClick={() => audioEngine.triggerNote(m, 0, instrument, 92, 0.45)}
                     style={{ height: `${rowHeight}px` }}
-                    className={`px-2 text-[10px] font-mono tabular-nums flex items-center justify-between border-b border-white/5 ${
-                      isC ? 'text-[#22FF88] font-semibold bg-[#22FF88]/8' : 'text-slate-400'
+                    className={`w-full px-2 text-[10px] font-mono tabular-nums flex items-center justify-between border-b border-slate-200 dark:border-white/8 transition-colors duration-75 ${
+                      isRoot
+                        ? 'text-white font-bold bg-purple-700 dark:bg-purple-600'
+                        : inScale
+                        ? 'text-white font-semibold bg-purple-500/90 dark:bg-purple-500/75'
+                        : isC
+                        ? 'text-slate-900 dark:text-slate-100 font-bold bg-slate-200/80 dark:bg-white/[0.08]'
+                        : isBlack
+                        ? 'text-white bg-slate-800 dark:bg-[#141A29]'
+                        : 'text-slate-700 dark:text-slate-300 bg-white dark:bg-[#0D1320] hover:bg-purple-50 dark:hover:bg-white/10'
                     }`}
                   >
-                    <span>{NOTE_NAMES[pc]}{oct}</span>
-                    <span className="text-slate-600">{m}</span>
-                  </div>
+                    <span className={isBlack || inScale || isRoot ? 'text-white' : ''}>
+                      {NOTE_NAMES[pc]}
+                      {oct}
+                    </span>
+                    <span className={`text-[9px] ${isBlack || inScale || isRoot ? 'text-white/80' : 'opacity-65'}`}>{m}</span>
+                  </button>
                 );
               })}
             </div>
 
+            {/* Grid & Seekable Ruler */}
             <div className="relative flex-1">
-              <div className="h-6 border-b border-white/10 flex bg-black/50">
+              {/* Seekable Beat Ruler */}
+              <div
+                onClick={handleSeekRuler}
+                className="h-6 border-b border-slate-300 dark:border-white/15 flex bg-slate-100 dark:bg-[#0F1524] cursor-pointer relative select-none"
+                title={isFa ? 'کلیک برای جابجایی نوار پخش' : 'Click to seek playhead'}
+              >
                 {Array.from({ length: totalBeats }, (_, b) => (
                   <div
                     key={b}
                     style={{ width: `${gridWidthPx / totalBeats}px` }}
-                    className="border-r border-white/8 text-[10px] font-mono tabular-nums text-slate-400 px-1.5 flex items-center"
+                    className={`border-r text-[10px] font-mono tabular-nums px-1.5 flex items-center shrink-0 ${
+                      b % Math.round(beatsPerBar) === 0
+                        ? 'border-slate-400 dark:border-white/30 text-[#0284C7] dark:text-[#38BDF8] font-bold'
+                        : 'border-slate-300 dark:border-white/10 text-slate-700 dark:text-slate-400'
+                    }`}
                   >
-                    Beat {b + 1}
+                    {b % Math.round(beatsPerBar) === 0
+                      ? `${Math.floor(b / Math.round(beatsPerBar)) + 1}.1`
+                      : `${(b % Math.round(beatsPerBar)) + 1}`}
                   </div>
                 ))}
+
+                <div
+                  style={{ left: `${playheadLeftPct}%` }}
+                  className={`absolute top-0 bottom-0 w-0.5 pointer-events-none z-30 ${
+                    rollRecording ? 'bg-rose-600' : 'bg-[#0284C7] dark:bg-[#38BDF8]'
+                  }`}
+                >
+                  <div
+                    className={`-ml-1.5 w-3 h-2.5 rounded-b-sm ${
+                      rollRecording ? 'bg-rose-600' : 'bg-[#0284C7] dark:bg-[#38BDF8]'
+                    }`}
+                  />
+                </div>
               </div>
 
-              <div className="relative" style={{ height: `${pitchRows.length * rowHeight}px` }}>
+              {/* Note Grid Canvas with Marquee Box Selection & Right-Click AI Chords */}
+              <div
+                ref={gridRef}
+                onPointerDown={handleGridPointerDown}
+                onPointerMove={handleGridPointerMove}
+                onPointerUp={handleGridPointerUp}
+                onPointerCancel={handleGridPointerUp}
+                onClick={handleGridClick}
+                onContextMenu={handleGridContextMenu}
+                className="relative cursor-crosshair select-none touch-none"
+                style={{ height: `${pitchRows.length * rowHeight}px` }}
+              >
+                {/* Horizontal Pitch Rows (crisp borders in Light & Dark) */}
                 {pitchRows.map((m, rIdx) => {
-                  const isBlack = [1, 3, 6, 8, 10].includes(normalizePitchClass12(m));
+                  const pc = normalizePitchClass12(m);
+                  const isBlack = [1, 3, 6, 8, 10].includes(pc);
+                  const inScale = scalePcs ? scalePcs.has(pc) : false;
+                  const isRoot = scalePcs ? pc === rootPc12 : false;
+                  const isC = pc === 0;
                   return (
                     <div
                       key={m}
                       style={{ top: `${rIdx * rowHeight}px`, height: `${rowHeight}px` }}
-                      className={`absolute inset-x-0 border-b border-white/5 ${
-                        isBlack ? 'bg-black/50' : 'bg-white/[0.02]'
+                      className={`absolute inset-x-0 border-b ${
+                        isC
+                          ? 'border-slate-400/75 dark:border-white/18'
+                          : 'border-slate-200 dark:border-white/[0.07]'
+                      } ${
+                        isRoot
+                          ? 'bg-purple-300/75 dark:bg-purple-500/38'
+                          : inScale
+                          ? 'bg-purple-200/60 dark:bg-purple-400/22'
+                          : isBlack
+                          ? 'bg-slate-200/75 dark:bg-[#0B101B]'
+                          : 'bg-white dark:bg-[#101726]'
                       }`}
                     />
                   );
                 })}
 
-                {Array.from({ length: totalBeats }, (_, b) => (
-                  <div
-                    key={b}
-                    style={{ left: `${(b / totalBeats) * 100}%` }}
-                    className={`absolute inset-y-0 border-l ${
-                      b % 4 === 0 ? 'border-white/18' : 'border-white/6'
-                    }`}
-                  />
-                ))}
+                {/* Crisp Vertical Bar / Beat / Subdivision Lines */}
+                {Array.from({ length: totalBeats * 2 }, (_, halfBeat) => {
+                  const isWholeBeat = halfBeat % 2 === 0;
+                  const isBar = halfBeat % (Math.round(beatsPerBar) * 2) === 0;
+                  return (
+                    <div
+                      key={halfBeat}
+                      style={{ left: `${(halfBeat / (totalBeats * 2)) * 100}%` }}
+                      className={`absolute inset-y-0 border-l pointer-events-none ${
+                        isBar
+                          ? 'border-slate-500/80 dark:border-white/32'
+                          : isWholeBeat
+                          ? 'border-slate-300 dark:border-white/14'
+                          : 'border-slate-200/90 dark:border-white/[0.05]'
+                      }`}
+                    />
+                  );
+                })}
 
+                {/* Marquee Box Multi-Selection Overlay */}
+                {marquee && marquee.active && (
+                  <div
+                    style={{
+                      left: `${Math.min(marquee.startX, marquee.curX)}px`,
+                      top: `${Math.min(marquee.startY, marquee.curY)}px`,
+                      width: `${Math.abs(marquee.curX - marquee.startX)}px`,
+                      height: `${Math.abs(marquee.curY - marquee.startY)}px`,
+                    }}
+                    className="absolute pointer-events-none z-40 rounded border border-[#0284C7] dark:border-[#38BDF8] bg-[#38BDF8]/20 shadow-[0_0_12px_rgba(56,189,248,0.4)]"
+                  />
+                )}
+
+                {/* Luxury Blue -> Pink MIDI Notes (crisp white text on both Light & Dark!) */}
                 {events.map((ev) => {
                   const rowIdx = maxMidi - ev.midi;
                   if (rowIdx < 0 || rowIdx >= pitchRows.length) return null;
-                  const leftPct = (ev.startTick / totalTicks) * 100;
-                  const widthPct = Math.max(0.8, (ev.durationTick / totalTicks) * 100);
-                  const isSelected = selectedNote?.id === ev.id;
+                  const leftPct = (ev.startTick / effectiveTicks) * 100;
+                  const widthPct = Math.max(0.85, (ev.durationTick / effectiveTicks) * 100);
+                  const isSelected = selectedIds.has(ev.id);
+                  const isSounding = activeNoteIds.has(ev.id);
                   const isMicro = Math.abs(ev.centOffset) >= 1;
 
                   return (
-                    <button
+                    <div
                       key={ev.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedId(ev.id);
-                        audioEngine.triggerNote(ev.midi, ev.centOffset, instrument, ev.velocity, 0.7);
+                      data-note-id={ev.id}
+                      role="button"
+                      tabIndex={0}
+                      onPointerDown={(e) => handleNotePointerDown(e, ev, 'move')}
+                      onPointerMove={handleNotePointerMove}
+                      onPointerUp={handleNotePointerUp}
+                      onPointerCancel={handleNotePointerUp}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteNote(ev.id);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleDeleteNote(ev.id);
                       }}
                       style={{
                         top: `${rowIdx * rowHeight + 2}px`,
@@ -293,34 +1770,317 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                         left: `${leftPct}%`,
                         width: `${widthPct}%`,
                       }}
-                      className={`absolute rounded px-1 text-[10px] font-mono text-left truncate transition-transform ${
-                        isSelected ? 'ring-2 ring-white z-20' : 'z-10'
+                      className={`group absolute rounded px-1.5 pr-2 text-[10px] font-mono text-left flex items-center cursor-grab active:cursor-grabbing touch-none transition-shadow ${
+                        isSelected
+                          ? 'ring-2 ring-slate-900 dark:ring-white z-20'
+                          : 'z-10'
                       } ${
-                        isMicro
-                          ? 'bg-gradient-to-b from-[#FF7A45] to-[#FF4A0A] text-white font-semibold shadow-[0_0_12px_rgba(255,90,31,0.45)]'
-                          : 'bg-gradient-to-b from-[#66FFAE] to-[#22FF88] text-[#050608] font-semibold shadow-[0_0_12px_rgba(34,255,136,0.4)]'
+                        isSounding
+                          ? 'bg-gradient-to-r from-[#EC4899] to-[#F43F5E] text-white font-bold shadow-[0_0_18px_rgba(236,72,153,0.75)]'
+                          : isMicro
+                          ? 'bg-gradient-to-r from-[#EA580C] to-[#F97316] text-white font-bold shadow-sm'
+                          : 'bg-gradient-to-r from-[#0284C7] via-[#2563EB] to-[#DB2777] text-white font-bold shadow-sm'
                       }`}
-                      title={`${ev.noteLabel} · Vel ${ev.velocity} · ${ev.centOffset}¢`}
+                      title={`${ev.noteLabel} · ${t.velLabel} ${ev.velocity}`}
                     >
-                      {formatMidiPitch(ev.midi, ev.centOffset)}
-                    </button>
+                      <span className="truncate pointer-events-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
+                        {formatMidiPitch(ev.midi, ev.centOffset)}
+                      </span>
+                      <span
+                        data-note-id={ev.id}
+                        onPointerDown={(e) => handleNotePointerDown(e, ev, 'resize')}
+                        onPointerMove={handleNotePointerMove}
+                        onPointerUp={handleNotePointerUp}
+                        onPointerCancel={handleNotePointerUp}
+                        className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize rounded-r hover:bg-white/40 transition-colors"
+                      />
+                    </div>
                   );
                 })}
+
+                {/* Live Recording Notes */}
+                {rollRecording &&
+                  liveHeldNotes.map((h) => {
+                    const rowIdx = maxMidi - h.midi;
+                    if (rowIdx < 0 || rowIdx >= pitchRows.length) return null;
+                    const leftPct = (h.startTick / effectiveTicks) * 100;
+                    const durTicks = Math.max(80, playheadTick - h.startTick);
+                    const widthPct = Math.max(0.8, (durTicks / effectiveTicks) * 100);
+                    return (
+                      <div
+                        key={h.tempId}
+                        style={{
+                          top: `${rowIdx * rowHeight + 2}px`,
+                          height: `${rowHeight - 4}px`,
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                        }}
+                        className="absolute rounded px-1 text-[10px] font-mono bg-gradient-to-r from-rose-500 to-amber-500 text-white font-bold shadow-md z-20 pointer-events-none"
+                      >
+                        {formatMidiPitch(h.midi, 0)}
+                      </div>
+                    );
+                  })}
+
+                {/* Moving Vertical Playhead */}
+                <div
+                  style={{ left: `${playheadLeftPct}%` }}
+                  className={`absolute inset-y-0 w-[2px] pointer-events-none z-30 ${
+                    rollRecording
+                      ? 'bg-rose-600 shadow-[0_0_10px_rgba(244,63,94,0.85)]'
+                      : 'bg-[#0284C7] dark:bg-[#38BDF8] shadow-[0_0_10px_rgba(56,189,248,0.85)]'
+                  }`}
+                />
+              </div>
+
+              {/* Resizable Splitter Handle for Velocity Lane */}
+              <div
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  panelResizeRef.current = {
+                    target: 'velocity',
+                    startY: e.clientY,
+                    startH: velocityHeight,
+                  };
+                }}
+                title={isFa ? 'بکشید تا ارتفاع بخش ولاسیتی تغییر کند' : 'Drag to resize velocity lane height'}
+                className="h-2.5 border-t-2 border-slate-300 dark:border-white/20 bg-slate-200/90 dark:bg-[#131B2E] hover:bg-purple-200 dark:hover:bg-purple-500/35 cursor-ns-resize flex items-center justify-center select-none transition-colors"
+              >
+                <span className="w-10 h-0.5 rounded-full bg-slate-500/70 dark:bg-white/40" />
+              </div>
+
+              {/* Synchronized Interactive Velocity Lane (Resizable Height) */}
+              <div
+                style={{ height: `${velocityHeight}px` }}
+                className="relative bg-slate-50 dark:bg-[#0B101C] select-none"
+                onPointerMove={(e) => {
+                  const d = velDragRef.current;
+                  if (!d) return;
+                  const ratio = 1 - Math.max(0, Math.min(1, (e.clientY - d.topY) / d.height));
+                  const nextVel = Math.max(1, Math.min(127, Math.round(1 + ratio * 126)));
+                  onUpdateEvents(
+                    eventsRef.current.map((n) => (n.id === d.noteId ? { ...n, velocity: nextVel } : n))
+                  );
+                }}
+                onPointerUp={() => {
+                  velDragRef.current = null;
+                }}
+                onPointerLeave={() => {
+                  velDragRef.current = null;
+                }}
+              >
+                {/* Guide lines at 100%, 66%, 33% */}
+                <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-slate-300/70 dark:border-white/10 pointer-events-none" />
+                <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-slate-300/70 dark:border-white/10 pointer-events-none" />
+                {Array.from({ length: totalBeats }, (_, b) => (
+                  <div
+                    key={b}
+                    style={{ left: `${(b / totalBeats) * 100}%` }}
+                    className={`absolute inset-y-0 border-l pointer-events-none ${
+                      b % Math.round(beatsPerBar) === 0
+                        ? 'border-slate-400/70 dark:border-white/22'
+                        : 'border-slate-200/80 dark:border-white/[0.06]'
+                    }`}
+                  />
+                ))}
+                {events.map((ev) => {
+                  const leftPct = (ev.startTick / effectiveTicks) * 100;
+                  const hPct = Math.max(8, Math.round((ev.velocity / 127) * 100));
+                  const isSelected = selectedIds.has(ev.id);
+                  return (
+                    <div
+                      key={`vel-${ev.id}`}
+                      role="slider"
+                      aria-label={`${ev.noteLabel} velocity`}
+                      aria-valuemin={1}
+                      aria-valuemax={127}
+                      aria-valuenow={ev.velocity}
+                      style={{ left: `${leftPct}%` }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        pushUndoSnapshot();
+                        const laneRect = e.currentTarget.parentElement?.getBoundingClientRect();
+                        if (!laneRect) return;
+                        velDragRef.current = {
+                          noteId: ev.id,
+                          topY: laneRect.top + 4,
+                          height: laneRect.height - 8,
+                        };
+                        setSelectedIds(new Set([ev.id]));
+                        const ratio = 1 - Math.max(0, Math.min(1, (e.clientY - (laneRect.top + 4)) / (laneRect.height - 8)));
+                        const nextVel = Math.max(1, Math.min(127, Math.round(1 + ratio * 126)));
+                        onUpdateEvents(
+                          eventsRef.current.map((n) => (n.id === ev.id ? { ...n, velocity: nextVel } : n))
+                        );
+                      }}
+                      title={`${ev.noteLabel} · ${t.velLabel} ${ev.velocity}`}
+                      className="absolute bottom-1 top-1 w-2.5 -ml-1 flex flex-col justify-end cursor-ns-resize group"
+                    >
+                      <div
+                        style={{ height: `${hPct}%` }}
+                        className={`w-1.5 mx-auto rounded-t-full transition-colors ${
+                          isSelected
+                            ? 'bg-gradient-to-t from-[#0369A1] to-[#EC4899] ring-1 ring-slate-900 dark:ring-white'
+                            : 'bg-gradient-to-t from-[#0284C7] to-[#DB2777] opacity-80 group-hover:opacity-100'
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
+                <span className="sr-only">Velocity Lane</span>
               </div>
             </div>
           </div>
+
+          {/* Sticky Velocity Label Row */}
+          <div className="flex items-center justify-between px-3 py-1.5 bg-slate-100/90 dark:bg-[#0E1422] border-t border-slate-300 dark:border-white/12 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+            <span>{isFa ? 'نوار شدت (ولاسیتی) — هر میله را بالا یا پایین بکشید' : 'Velocity Lane — drag any bar up/down (1–127)'}</span>
+            {selectedNote && (
+              <span className="font-mono text-[#0369A1] dark:text-[#38BDF8]">
+                {selectedNote.noteLabel}: {selectedNote.velocity}
+              </span>
+            )}
+          </div>
         </div>
 
+        {/* Bottom Resize Handle for Piano Roll Window Height */}
+        <div
+          onPointerDown={(e) => {
+            e.preventDefault();
+            panelResizeRef.current = {
+              target: 'roll',
+              startY: e.clientY,
+              startH: rollViewportHeight,
+            };
+          }}
+          title={isFa ? 'بکشید تا ارتفاع پنجره پیانو رول تغییر کند' : 'Drag to resize piano roll window height'}
+          className="h-3 bg-slate-100 dark:bg-[#0E1422] hover:bg-purple-100 dark:hover:bg-purple-500/25 border-t border-slate-300 dark:border-white/12 cursor-ns-resize flex items-center justify-center gap-1 select-none transition-colors"
+        >
+          <span className="w-12 h-1 rounded-full bg-slate-400 dark:bg-white/30" />
+        </div>
+        </div>
+
+        {/* Right-Click AI Chord Suggestion Menu */}
+        {chordMenu && (
+          <>
+            <div
+              className="fixed inset-0 z-[95]"
+              onClick={() => setChordMenu(null)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setChordMenu(null);
+              }}
+            />
+            <div
+              style={{ left: chordMenu.x, top: chordMenu.y }}
+              dir={isFa ? 'rtl' : 'ltr'}
+              className="fixed z-[100] w-72 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 shadow-2xl p-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-white/12">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#BE185D] dark:text-[#EC4899]" />
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    {isFa ? '۴ آکورد پیشنهادی هوشمند' : '4 Smart AI Chords'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChordMenu(null)}
+                  className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-600 dark:text-slate-400"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                {chordMenu.suggestions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleInsertSuggestedChord(opt, chordMenu.targetTick)}
+                    className="w-full text-start px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-[#0369A1] dark:hover:border-[#38BDF8] bg-slate-50 dark:bg-white/[0.04] hover:bg-sky-50 dark:hover:bg-[#38BDF8]/12 transition-colors flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-bold text-xs text-[#0369A1] dark:text-[#38BDF8]" dir="ltr">
+                          {opt.symbol}
+                        </span>
+                        {opt.degreeLabel && (
+                          <span className="text-[10px] font-mono text-[#BE185D] dark:text-[#F472B6]" dir="ltr">
+                            {opt.degreeLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                        {isFa ? opt.reasonFa : opt.reasonEn}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                      {isFa ? '+ درج' : '+ Add'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {chordMenu.error && (
+                <p className="text-[10px] text-rose-600 dark:text-rose-300 leading-relaxed px-1">
+                  {chordMenu.error}
+                </p>
+              )}
+
+              <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200 dark:border-white/12">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextSeed = chordMenu.seed + 1;
+                    setChordMenu({
+                      ...chordMenu,
+                      seed: nextSeed,
+                      suggestions: buildLocalChordSuggestions(nextSeed),
+                      sourceLabel: 'offline',
+                      error: null,
+                    });
+                  }}
+                  className="flex-1 glass-btn px-2 py-1.5 rounded-lg text-[10px] font-semibold text-slate-800 dark:text-slate-200"
+                >
+                  {isFa ? 'پیشنهاد تازه (آفلاین)' : 'Reroll (Offline)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={chordMenu.loadingOnline}
+                  onClick={() => void handleRefreshChordMenuOnline()}
+                  className="flex-1 glass-btn-neon px-2 py-1.5 rounded-lg text-[10px] font-semibold disabled:opacity-60"
+                >
+                  {chordMenu.loadingOnline
+                    ? isFa
+                      ? 'در حال تحلیل...'
+                      : 'Thinking...'
+                    : isFa
+                    ? 'هوش مصنوعی آنلاین'
+                    : 'Online AI'}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Selected Note(s) Quick Inspector */}
         {selectedNote && (
           <div className="p-3.5 rounded-xl liquid-glass-subtle flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <Sliders className="w-4 h-4 text-[#22FF88]" />
+              <Sliders className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
               <div className="text-xs">
-                <span className="text-slate-400">Selected Note: </span>
-                <strong className="text-slate-100 font-mono">
-                  {formatMidiPitch(selectedNote.midi, selectedNote.centOffset)} (MIDI {selectedNote.midi})
+                <span className="text-slate-600 dark:text-slate-400">
+                  {selectedCount > 1
+                    ? isFa
+                      ? `${selectedCount} نت انتخاب شده:`
+                      : `${selectedCount} notes selected:`
+                    : `${t.selectedNote} `}
+                </span>
+                <strong className="text-slate-900 dark:text-slate-100 font-mono" dir="ltr">
+                  {formatMidiPitch(selectedNote.midi, selectedNote.centOffset)}
                 </strong>
-                <span className="text-slate-400 ml-2 font-mono">
+                <span className="text-slate-600 dark:text-slate-400 ms-2 font-mono">
                   {getQuarterToneMeta(normalizePitchClass12(selectedNote.midi) * 2).persianName}
                 </span>
               </div>
@@ -328,34 +2088,35 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
 
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <div className="flex items-center gap-1">
-                <span className="text-slate-400">Pitch:</span>
+                <span className="text-slate-600 dark:text-slate-400">{t.pitchLabel}</span>
                 <button
                   type="button"
-                  onClick={() => handlePatchNote(selectedNote.id, { midi: Math.max(24, selectedNote.midi - 1) })}
-                  className="px-2 py-1 bg-white/8 hover:bg-white/15 rounded font-mono"
+                  onClick={() => handleShiftPitchSelected(-1)}
+                  className="glass-btn px-2 py-1 rounded font-mono text-slate-900 dark:text-slate-100"
                 >
                   −1
                 </button>
                 <button
                   type="button"
-                  onClick={() => handlePatchNote(selectedNote.id, { midi: Math.min(96, selectedNote.midi + 1) })}
-                  className="px-2 py-1 bg-white/8 hover:bg-white/15 rounded font-mono"
+                  onClick={() => handleShiftPitchSelected(1)}
+                  className="glass-btn px-2 py-1 rounded font-mono text-slate-900 dark:text-slate-100"
                 >
                   +1
                 </button>
               </div>
 
               <div className="flex items-center gap-1">
-                <span className="text-slate-400">Microtone:</span>
+                <span className="text-slate-600 dark:text-slate-400">{t.microtoneLabel}</span>
                 {[-50, 0, 50].map((c) => (
                   <button
                     key={c}
                     type="button"
-                    onClick={() => handlePatchNote(selectedNote.id, { centOffset: c })}
+                    onClick={() => handlePatchSelected({ centOffset: c })}
+                    dir="ltr"
                     className={`px-2 py-1 rounded font-mono ${
                       Math.round(selectedNote.centOffset) === c
-                        ? 'bg-[#22FF88] text-[#050608] font-semibold neon-glow-subtle'
-                        : 'bg-white/8 text-slate-300'
+                        ? 'glass-btn-neon font-semibold'
+                        : 'glass-btn text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     {c > 0 ? `+${c}¢` : `${c}¢`}
@@ -364,26 +2125,26 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5">
-                <span className="text-slate-400">Vel:</span>
+                <span className="text-slate-600 dark:text-slate-400">{t.velLabel}</span>
                 <input
                   type="number"
                   min={1}
                   max={127}
                   value={selectedNote.velocity}
                   onChange={(e) =>
-                    handlePatchNote(selectedNote.id, {
+                    handlePatchSelected({
                       velocity: Math.max(1, Math.min(127, Number(e.target.value) || 80)),
                     })
                   }
-                  className="w-14 bg-black/45 border border-white/15 rounded px-2 py-1 font-mono tabular-nums"
+                  className="w-14 bg-white dark:bg-black/45 border border-slate-300 dark:border-white/15 rounded px-2 py-1 font-mono tabular-nums text-slate-900 dark:text-slate-100"
                 />
               </div>
 
               <button
                 type="button"
                 onClick={() => handleDeleteNote(selectedNote.id)}
-                className="p-1.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-300"
-                aria-label="Delete selected note"
+                className="p-1.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-700 dark:text-rose-300"
+                aria-label={isFa ? 'حذف نت‌های انتخاب‌شده' : 'Delete selected note(s)'}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -392,100 +2153,124 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
         )}
       </section>
 
+      {/* Right Column: File Export & Live Output */}
       <div className="xl:col-span-4 flex flex-col gap-5">
         <section className="liquid-glass rounded-2xl p-5">
-          <h3 className="text-sm font-semibold text-slate-100 pb-3 border-b border-white/10">
-            Standard MIDI File (SMF) DAW Export
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 pb-3 border-b border-slate-200 dark:border-white/10">
+            {t.smfTitle}
           </h3>
 
           <div className="mt-4 space-y-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1.5">Microtonal Pitch-Bend Encoding</label>
+              <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1.5">
+                {t.microtonalEncoding}
+              </label>
               <div className="grid grid-cols-1 gap-2">
                 <button
                   type="button"
                   onClick={() => onChangeMicrotonalMode('mpe-channels')}
-                  className={`text-left p-2.5 rounded-xl border text-xs transition-all ${
+                  className={`text-start p-2.5 rounded-xl border text-xs transition-all duration-100 ${
                     microtonalMode === 'mpe-channels'
-                      ? 'bg-[#22FF88]/12 border-[#22FF88]/65 text-slate-100 shadow-[0_0_12px_rgba(34,255,136,0.16)]'
-                      : 'bg-black/35 border-white/10 text-slate-400'
+                      ? 'bg-gradient-to-r from-[#38BDF8]/16 to-[#EC4899]/14 border-[#0284C7]/55 dark:border-[#38BDF8]/65 text-slate-900 dark:text-slate-100'
+                      : 'bg-white dark:bg-black/35 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  <div className="font-semibold">MPE Multi-Channel Pitch-Bend (±200¢)</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
-                    Isolates microtonal notes across channels 1–15 for Ableton, Logic, Cubase &amp; Reaper.
+                  <div className="font-semibold">{t.mpeTitle}</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                    {t.mpeDesc}
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => onChangeMicrotonalMode('single-channel')}
-                  className={`text-left p-2.5 rounded-xl border text-xs transition-all ${
+                  className={`text-start p-2.5 rounded-xl border text-xs transition-all duration-100 ${
                     microtonalMode === 'single-channel'
-                      ? 'bg-[#22FF88]/12 border-[#22FF88]/65 text-slate-100 shadow-[0_0_12px_rgba(34,255,136,0.16)]'
-                      : 'bg-black/35 border-white/10 text-slate-400'
+                      ? 'bg-gradient-to-r from-[#38BDF8]/16 to-[#EC4899]/14 border-[#0284C7]/55 dark:border-[#38BDF8]/65 text-slate-900 dark:text-slate-100'
+                      : 'bg-white dark:bg-black/35 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  <div className="font-semibold">Single Channel 12-TET</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
-                    Standard channel 1 output for 12-TET pianos &amp; hardware synths.
+                  <div className="font-semibold">{t.singleChTitle}</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                    {t.singleChDesc}
                   </div>
                 </button>
               </div>
             </div>
 
-            <div className="p-3 rounded-xl liquid-glass-subtle text-xs font-mono tabular-nums space-y-1 text-slate-300">
+            <div className="p-3 rounded-xl liquid-glass-subtle text-xs font-mono tabular-nums space-y-1 text-slate-700 dark:text-slate-300">
               <div className="flex justify-between">
-                <span className="text-slate-500">SMF Header</span>
-                <span>{midiBinarySummary.validHeader ? `Format ${midiBinarySummary.format} · ${midiBinarySummary.ppq} PPQ` : 'Invalid'}</span>
+                <span className="text-slate-500 font-sans">{t.smfHeader}</span>
+                <span dir={isFa ? 'rtl' : 'ltr'}>
+                  {midiBinarySummary.validHeader
+                    ? isFa
+                      ? `فرمت ${midiBinarySummary.format} · ${midiBinarySummary.ppq} تیک`
+                      : `Format ${midiBinarySummary.format} · ${midiBinarySummary.ppq} PPQ`
+                    : isFa
+                    ? 'نامعتبر'
+                    : 'Invalid'}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Tracks / Notes</span>
-                <span>{midiBinarySummary.trackCount} tracks · {midiBinarySummary.noteOnCount} notes</span>
+                <span className="text-slate-500 font-sans">{t.tracksNotes}</span>
+                <span>
+                  {midiBinarySummary.trackCount} / {midiBinarySummary.noteOnCount}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Pitch-Bend Events</span>
-                <span className="text-[#22FF88]">{midiBinarySummary.pitchBendCount}</span>
+                <span className="text-slate-500 font-sans">{t.pitchBendEvents}</span>
+                <span className="text-[#0284C7] dark:text-[#38BDF8] font-semibold">
+                  {midiBinarySummary.pitchBendCount}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Binary Size</span>
-                <span>{midiBinarySummary.byteLength} bytes</span>
+                <span className="text-slate-500 font-sans">{t.binarySize}</span>
+                <span>{isFa ? `${midiBinarySummary.byteLength} بایت` : `${midiBinarySummary.byteLength} B`}</span>
               </div>
             </div>
 
             <button
               type="button"
               onClick={() => void onExportMidi()}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#22FF88] hover:bg-[#52FFA2] text-[#050608] text-xs font-semibold transition-all neon-glow-subtle"
+              className="glass-btn-neon w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold"
             >
               <Download className="w-4 h-4" />
-              {runtimeEnv.isTauri ? 'Save .MID via Native Desktop Dialog' : 'Download .MID File for DAW'}
+              {runtimeEnv.isTauri ? t.downloadMidDsk : t.downloadMidWeb}
             </button>
           </div>
         </section>
 
         <section className="liquid-glass rounded-2xl p-5">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-white/10">
             <div>
-              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-                <Plug className="w-4 h-4 text-[#22FF88]" />
-                Live Hardware / DAW MIDI Out
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                <Plug className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                {t.liveMidiOut}
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 {runtimeEnv.isTauri
-                  ? `Native Rust midir (${runtimeEnv.os})`
-                  : 'Web MIDI API (Desktop Tauri uses native midir)'}
+                  ? isFa
+                    ? 'درایور مستقیم دسکتاپ'
+                    : `Native Rust midir (${runtimeEnv.os})`
+                  : isFa
+                  ? 'خروجی مستقیم مرورگر و دسکتاپ'
+                  : 'Web MIDI API (Tauri Desktop)'}
               </p>
             </div>
             <button
               type="button"
               onClick={() => void handleScanPorts()}
-              className="px-2.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-slate-200 text-xs font-medium"
+              className="glass-btn px-2.5 py-1.5 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium"
             >
-              Scan Ports
+              {t.scanPorts}
             </button>
           </div>
 
-          <p className="mt-3 text-xs text-slate-400 leading-relaxed">{portStatusMsg}</p>
+          <p className="mt-3 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            {portStatusMsg ??
+              (isFa
+                ? 'برای یافتن خروجی‌های سیستم یا پورت‌های مجازی نرم‌افزار آهنگسازی جستجو کنید.'
+                : 'Scan to discover Windows/macOS MIDI outputs or DAW virtual ports.')}
+          </p>
 
           {midiPorts.length > 0 && (
             <div className="mt-3 space-y-1.5">
@@ -496,22 +2281,22 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                     key={p.id}
                     className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg liquid-glass-subtle text-xs"
                   >
-                    <span className="truncate text-slate-200">{p.name}</span>
+                    <span className="truncate text-slate-800 dark:text-slate-200">{p.name}</span>
                     {isConnected ? (
                       <button
                         type="button"
                         onClick={() => void handleDisconnect()}
-                        className="px-2 py-1 rounded bg-rose-500/20 text-rose-300 shrink-0"
+                        className="px-2 py-1 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 shrink-0"
                       >
-                        Disconnect
+                        {t.disconnect}
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => void handleConnectPort(p)}
-                        className="px-2 py-1 rounded bg-[#22FF88]/15 text-[#22FF88] hover:bg-[#22FF88]/25 shrink-0"
+                        className="px-2 py-1 rounded bg-[#38BDF8]/18 text-[#0284C7] dark:text-[#38BDF8] font-medium shrink-0"
                       >
-                        Connect
+                        {t.connect}
                       </button>
                     )}
                   </div>
@@ -523,10 +2308,10 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
           <button
             type="button"
             onClick={() => void handleSendTestMidi()}
-            className="mt-3 w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-slate-200 text-xs font-medium"
+            className="glass-btn mt-3 w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-slate-800 dark:text-slate-200 text-xs font-medium"
           >
             <Volume2 className="w-3.5 h-3.5" />
-            Trigger Test Note
+            {t.triggerTestNote}
           </button>
         </section>
       </div>

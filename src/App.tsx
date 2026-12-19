@@ -1,17 +1,54 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FolderOpen, PanelLeftClose, PanelLeftOpen, Play, Save, Square, Volume2 } from 'lucide-react';
+import {
+  AudioWaveform,
+  BookOpen,
+  Bookmark,
+  Check,
+  ChevronDown,
+  Disc3,
+  GraduationCap,
+  Layers,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Play,
+  Radio,
+  Settings,
+  Sliders,
+  SlidersHorizontal,
+  Square,
+  Volume2,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { getScaleById, resolveScale } from './theory/scales.ts';
 import { buildChordVoicing, formatChordSymbol } from './theory/chords.ts';
 import { getQuarterToneMeta, normalizeQuarterStep } from './theory/tuning.ts';
 import { mapScaleToCamelot } from './theory/camelot.ts';
+import {
+  detectChordFromMidiNotes,
+  quantizeMidiToScale,
+  resolveAbletonKeyOffset,
+} from './theory/liveHarmony.ts';
+import {
+  getMergedSongDatabase,
+  loadChordDbState,
+  saveChordDbState,
+  updateSongChordDatabase,
+  type ChordDbState,
+} from './data/famousSongsDb.ts';
 import type {
+  AudioSettings,
   ChordInversion,
   ChordQuality,
   GenreTag,
   InstrumentType,
   MidiNoteEvent,
   MoodTag,
+  PracticeLevel,
+  PracticeScoreBreakdown,
   ProgressionBar,
+  SavedSongProject,
   TimeSignature,
   TuningSystem,
 } from './theory/types.ts';
@@ -26,23 +63,65 @@ import { encodeMidiFile, type MicrotonalMidiMode } from './midi/midiWriter.ts';
 import { audioEngine } from './audio/audioEngine.ts';
 import {
   detectRuntimeEnvironment,
+  emitVirtualMidiNote,
   exportJsonProjectDownload,
   exportMidiFile,
+  saveBackupFileWithPicker,
   sendRawMidiBytes,
+  setMidiInputListener,
   type RuntimeEnvironment,
 } from './platform/desktopBridge.ts';
 import { TheoryTreeNav } from './components/TheoryTreeNav.tsx';
 import { TheoryExplorer } from './components/TheoryExplorer.tsx';
+import { ScaleExplorer } from './components/ScaleExplorer.tsx';
 import { CamelotWheel } from './components/CamelotWheel.tsx';
 import { ProgressionWorkspace } from './components/ProgressionWorkspace.tsx';
+import { MyLibraryPanel } from './components/MyLibraryPanel.tsx';
+import { LivePracticePanel } from './components/LivePracticePanel.tsx';
 import { MidiEditorPanel } from './components/MidiEditorPanel.tsx';
 import { PianoKeyboard } from './components/PianoKeyboard.tsx';
 import { GuitarFretboard } from './components/GuitarFretboard.tsx';
 import { MiniProgressionBar } from './components/MiniProgressionBar.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
+import { BackupReminderToast } from './components/BackupReminderToast.tsx';
+import { ChordiLogo } from './components/ChordiLogo.tsx';
+import { PageFooterBanner } from './components/PageFooterBanner.tsx';
+import { TutorialPage } from './components/TutorialPage.tsx';
+import { AudioAnalysisPanel } from './components/AudioAnalysisPanel.tsx';
+import { PreviewInstrumentProvider } from './components/CompactChordKeyboard.tsx';
+import { TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 
-type WorkspaceTab = 'theory' | 'camelot' | 'progression' | 'midi';
+type WorkspaceTab = 'theory' | 'scales' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
 
-const STORAGE_KEY = 'nava_studio_offline_project_v3';
+const THEME_STORAGE_KEY = 'chordi_theme_v1';
+
+const STORAGE_KEY = 'chordi_offline_project_v6';
+const LIBRARY_STORAGE_KEY = 'chordi_my_library_v1';
+const AUDIO_SETTINGS_KEY = 'chordi_audio_settings_v1';
+const LAST_BACKUP_KEY = 'chordi_last_backup_at_v1';
+const BACKUP_PATH_KEY = 'chordi_backup_path_hint_v1';
+const PRACTICE_SCORES_KEY = 'chordi_practice_best_scores_v1';
+
+const THIRTY_MIN_MS = 30 * 60 * 1000;
+const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+
+const TUNING_IDS: TuningSystem[] = ['12tet-approx', '24tet-vaziri', 'traditional-farhat'];
+
+const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  driverMode: 'web-low-latency',
+  bufferSize: 128,
+  sampleRate: 48000,
+  outputDeviceId: 'default',
+  preferredMidiInputId: '',
+  preferredMidiInputName: '',
+};
+
+const DEFAULT_BEST_SCORES: Record<PracticeLevel, number> = {
+  beginner: 0,
+  intermediate: 0,
+  pro: 0,
+  super: 0,
+};
 
 interface PersistedProject {
   scaleId: string | null;
@@ -50,28 +129,125 @@ interface PersistedProject {
   tuning: TuningSystem;
   instrument: InstrumentType;
   bpm: number;
+  swing: number;
   timeSignature: TimeSignature;
   bars: ProgressionBar[];
 }
 
+interface FullBackupPayload {
+  app: 'Chordi';
+  schemaVersion: 2;
+  exportedAt: string;
+  project: PersistedProject;
+  myLibrary: SavedSongProject[];
+  audioSettings: AudioSettings;
+  chordDbState: ChordDbState;
+  bestScores: Record<PracticeLevel, number>;
+}
+
 export default function App() {
+  const { lang, t } = useLanguage();
+  const isFa = lang === 'fa';
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('theory');
   const [showTreeDrawer, setShowTreeDrawer] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [isTuningMenuOpen, setIsTuningMenuOpen] = useState<boolean>(false);
+  const [isFloatingPlayerExpanded, setIsFloatingPlayerExpanded] = useState<boolean>(false);
+  const [isScrolled, setIsScrolled] = useState<boolean>(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {
+      // Ignore
+    }
+    return 'dark';
+  });
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
+
+  // Clean standard startup defaults: free scale, standard 12-TET tuning, empty progression
   const [scaleId, setScaleId] = useState<string | null>(null);
   const [rootQuarterStep, setRootQuarterStep] = useState<number>(0);
-  const [tuning, setTuning] = useState<TuningSystem>('24tet-vaziri');
+  const [scaleLockEnabled, setScaleLockEnabled] = useState<boolean>(true);
+  const [tuning, setTuning] = useState<TuningSystem>('12tet-approx');
   const [instrument, setInstrument] = useState<InstrumentType>('piano');
   const [instrumentDockMode, setInstrumentDockMode] = useState<'piano' | 'guitar' | 'split'>('piano');
   const [showAllMicroKeys, setShowAllMicroKeys] = useState<boolean>(false);
 
   const [bpm, setBpm] = useState<number>(120);
+  const [swing, setSwing] = useState<number>(0);
   const [timeSignature, setTimeSignature] = useState<TimeSignature>('4/4');
   const [bars, setBars] = useState<ProgressionBar[]>([]);
   const [selectedBarId, setSelectedBarId] = useState<string | null>(null);
   const [customMidiEvents, setCustomMidiEvents] = useState<MidiNoteEvent[] | null>(null);
   const [microtonalMode, setMicrotonalMode] = useState<MicrotonalMidiMode>('mpe-channels');
 
-  // Progression Filters (linked to Mood / Genre tree navigation)
+  // My Library
+  const [myLibrary, setMyLibrary] = useState<SavedSongProject[]>(() => {
+    try {
+      const raw = localStorage.getItem(LIBRARY_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as SavedSongProject[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [playingSongId, setPlayingSongId] = useState<string | null>(null);
+
+  // Audio / MIDI / DB / Backup State
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
+    try {
+      const raw = localStorage.getItem(AUDIO_SETTINGS_KEY);
+      return raw ? { ...DEFAULT_AUDIO_SETTINGS, ...(JSON.parse(raw) as Partial<AudioSettings>) } : DEFAULT_AUDIO_SETTINGS;
+    } catch {
+      return DEFAULT_AUDIO_SETTINGS;
+    }
+  });
+  const [connectedMidiInputName, setConnectedMidiInputName] = useState<string | null>(null);
+  const [chordDbState, setChordDbState] = useState<ChordDbState>(() => loadChordDbState());
+  const [bestScores, setBestScores] = useState<Record<PracticeLevel, number>>(() => {
+    try {
+      const raw = localStorage.getItem(PRACTICE_SCORES_KEY);
+      return raw ? { ...DEFAULT_BEST_SCORES, ...(JSON.parse(raw) as Partial<Record<PracticeLevel, number>>) } : DEFAULT_BEST_SCORES;
+    } catch {
+      return DEFAULT_BEST_SCORES;
+    }
+  });
+
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_BACKUP_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [backupPathHint, setBackupPathHint] = useState<string>(() => {
+    try {
+      return localStorage.getItem(BACKUP_PATH_KEY) || 'Documents/Chordi Backups';
+    } catch {
+      return 'Documents/Chordi Backups';
+    }
+  });
+  const [backupReminderMode, setBackupReminderMode] = useState<'none' | 'gentle' | 'mandatory'>('none');
+
+  // Live Play & Ableton Computer Keyboard MIDI State
+  const [abletonKeyboardEnabled, setAbletonKeyboardEnabled] = useState<boolean>(true);
+  const [abletonBaseOctave, setAbletonBaseOctave] = useState<number>(4);
+  const [sustainOn, setSustainOn] = useState<boolean>(false);
+  const [liveMidiNotes, setLiveMidiNotes] = useState<number[]>([]);
+  const [lastQuantizeNotice, setLastQuantizeNotice] = useState<string | null>(null);
+
+  // Progression Filters
   const [selectedMood, setSelectedMood] = useState<MoodTag | 'All'>('All');
   const [selectedGenre, setSelectedGenre] = useState<GenreTag | 'All'>('All');
   const [selectedBpmBand, setSelectedBpmBand] = useState<
@@ -80,7 +256,7 @@ export default function App() {
   const [selectedFilterKey, setSelectedFilterKey] = useState<number | 'All'>('All');
   const [progressionSearch, setProgressionSearch] = useState<string>('');
 
-  // Initial Clean State: C Major chord with no active scale/dastgah
+  // Default Launch Key: C Major
   const [chordSelection, setChordSelection] = useState<{
     rootQuarterStep: number;
     quality: ChordQuality;
@@ -97,7 +273,7 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [activeBarIndex, setActiveBarIndex] = useState<number | null>(null);
-  const [volume, setVolume] = useState<number>(0.78);
+  const [volume, setVolume] = useState<number>(0.8);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [runtimeEnv, setRuntimeEnv] = useState<RuntimeEnvironment>({
     isTauri: false,
@@ -105,9 +281,20 @@ export default function App() {
     arch: 'browser',
   });
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const tuningDropdownRef = useRef<HTMLDivElement | null>(null);
   const playbackTimersRef = useRef<number[]>([]);
+  const heldKeyToQuantizedRef = useRef<Map<string, number>>(new Map());
+  const sessionStartRef = useRef<number>(Date.now());
+  const liveClearTimerRef = useRef<number | null>(null);
 
+  const allSongs = useMemo(() => getMergedSongDatabase(chordDbState), [chordDbState]);
+
+  const liveDetection = useMemo(
+    () => detectChordFromMidiNotes(liveMidiNotes, tuning),
+    [liveMidiNotes, tuning]
+  );
+
+  // Persist core project, library, audio settings, and scores
   useEffect(() => {
     void detectRuntimeEnvironment().then(setRuntimeEnv);
     try {
@@ -119,11 +306,12 @@ export default function App() {
         if (parsed.tuning) setTuning(parsed.tuning);
         if (parsed.instrument) setInstrument(parsed.instrument);
         if (typeof parsed.bpm === 'number') setBpm(parsed.bpm);
+        if (typeof parsed.swing === 'number') setSwing(parsed.swing);
         if (parsed.timeSignature) setTimeSignature(parsed.timeSignature);
         if (Array.isArray(parsed.bars)) setBars(parsed.bars);
       }
     } catch {
-      // Ignore corrupt local storage
+      // Ignore corrupt storage
     }
   }, []);
 
@@ -134,6 +322,7 @@ export default function App() {
       tuning,
       instrument,
       bpm,
+      swing,
       timeSignature,
       bars,
     };
@@ -142,7 +331,101 @@ export default function App() {
     } catch {
       // Ignore quota errors
     }
-  }, [scaleId, rootQuarterStep, tuning, instrument, bpm, timeSignature, bars]);
+  }, [scaleId, rootQuarterStep, tuning, instrument, bpm, swing, timeSignature, bars]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(myLibrary));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [myLibrary]);
+
+  useEffect(() => {
+    audioEngine.setPianoVoice(audioSettings.pianoVoice ?? 'grand');
+    try {
+      localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(audioSettings));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [audioSettings]);
+
+  // Track scroll position for Dynamic Island player morphing
+  useEffect(() => {
+    const onScroll = () => {
+      setIsScrolled(window.scrollY > 44);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PRACTICE_SCORES_KEY, JSON.stringify(bestScores));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [bestScores]);
+
+  // Audio unlock on first gesture
+  useEffect(() => {
+    const unlockAudio = () => {
+      audioEngine.warmup();
+    };
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+    window.addEventListener('keydown', unlockAudio, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, []);
+
+  // Backup Reminder Notification Schedule:
+  // 1) Gentle reminder on entry (short non-blocking delay)
+  // 2) Every 30 minutes gentle reminder
+  // 3) After 2 hours without backup -> mandatory confirmation reminder
+  useEffect(() => {
+    const entryTimer = window.setTimeout(() => {
+      setBackupReminderMode('gentle');
+    }, 2800);
+
+    const intervalId = window.setInterval(() => {
+      const refTime = lastBackupAt ? new Date(lastBackupAt).getTime() : sessionStartRef.current;
+      const elapsed = Date.now() - refTime;
+      if (elapsed >= TWO_HOURS_MS) {
+        setBackupReminderMode('mandatory');
+      } else {
+        setBackupReminderMode('gentle');
+      }
+    }, THIRTY_MIN_MS);
+
+    return () => {
+      window.clearTimeout(entryTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [lastBackupAt]);
+
+  // Close tuning dropdown on outside click / Escape
+  useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (tuningDropdownRef.current && !tuningDropdownRef.current.contains(e.target as Node)) {
+        setIsTuningMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsTuningMenuOpen(false);
+        setIsSettingsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   const activeChord = useMemo(() => {
     const notes = buildChordVoicing(
@@ -174,10 +457,9 @@ export default function App() {
   );
 
   const compiledMidiEvents = useMemo(
-    () => compileProgressionToMidiEvents(bars, tuning),
-    [bars, tuning]
+    () => compileProgressionToMidiEvents(bars, tuning, swing),
+    [bars, tuning, swing]
   );
-
   const effectiveMidiEvents = customMidiEvents ?? compiledMidiEvents;
 
   const showToast = useCallback((msg: string) => {
@@ -187,11 +469,151 @@ export default function App() {
     }, 3500);
   }, []);
 
+  // Unified live note handlers with Scale-Lock quantization
+  const triggerLiveNoteOn = useCallback(
+    (rawMidi: number, velocity = 96, keyToken?: string) => {
+      const q = quantizeMidiToScale(rawMidi, scaleId, rootQuarterStep, scaleLockEnabled);
+      if (q.wasSnapped) {
+        setLastQuantizeNotice(`${q.originalLabel} → ${q.quantizedLabel}`);
+        window.setTimeout(() => setLastQuantizeNotice(null), 1600);
+      }
+      if (keyToken) heldKeyToQuantizedRef.current.set(keyToken, q.quantizedMidi);
+      audioEngine.noteOn(q.quantizedMidi, 0, instrument, velocity);
+      if (!keyToken || !keyToken.startsWith('midi-')) {
+        emitVirtualMidiNote('noteon', q.quantizedMidi, velocity);
+      }
+      setLiveMidiNotes((prev) =>
+        prev.includes(q.quantizedMidi) ? prev : [...prev, q.quantizedMidi].sort((a, b) => a - b)
+      );
+    },
+    [instrument, rootQuarterStep, scaleId, scaleLockEnabled]
+  );
+
+  const triggerLiveNoteOff = useCallback((rawMidi: number, keyToken?: string) => {
+    let targetMidi = rawMidi;
+    if (keyToken && heldKeyToQuantizedRef.current.has(keyToken)) {
+      targetMidi = heldKeyToQuantizedRef.current.get(keyToken)!;
+      heldKeyToQuantizedRef.current.delete(keyToken);
+    }
+    audioEngine.noteOff(targetMidi);
+    if (!keyToken || !keyToken.startsWith('midi-')) {
+      emitVirtualMidiNote('noteoff', targetMidi, 0);
+    }
+    setLiveMidiNotes((prev) => prev.filter((m) => m !== targetMidi));
+  }, []);
+
+  const toggleSustainPedal = useCallback(() => {
+    setSustainOn((prev) => {
+      const next = !prev;
+      audioEngine.setSustainPedal(next);
+      return next;
+    });
+  }, []);
+
+  // Hardware MIDI Input listener (notes + CC64 sustain pedal)
+  useEffect(() => {
+    setMidiInputListener((ev) => {
+      if (ev.type === 'noteon' && typeof ev.note === 'number') {
+        triggerLiveNoteOn(ev.note, ev.velocity ?? 96, `midi-${ev.note}`);
+      } else if (ev.type === 'noteoff' && typeof ev.note === 'number') {
+        triggerLiveNoteOff(ev.note, `midi-${ev.note}`);
+      } else if (ev.type === 'cc' && ev.ccNumber === 64) {
+        const isDown = (ev.ccValue ?? 0) >= 64;
+        setSustainOn(isDown);
+        audioEngine.setSustainPedal(isDown);
+      }
+    });
+    return () => setMidiInputListener(null);
+  }, [triggerLiveNoteOn, triggerLiveNoteOff]);
+
+  // Ableton-style Computer Keyboard MIDI listener (layout-independent via KeyboardEvent.code)
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const releaseAllKeyboardNotes = () => {
+      const tokens = Array.from(heldKeyToQuantizedRef.current.entries()).filter(([tok]) =>
+        tok.startsWith('kbd-')
+      );
+      tokens.forEach(([tok, midi]) => {
+        heldKeyToQuantizedRef.current.delete(tok);
+        audioEngine.noteOff(midi);
+      });
+      if (tokens.length > 0) {
+        const released = new Set(tokens.map(([, midi]) => midi));
+        setLiveMidiNotes((prev) => prev.filter((m) => !released.has(m)));
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!abletonKeyboardEnabled || isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      const code = e.code;
+      const lowerKey = e.key.toLowerCase();
+
+      if (code === 'KeyZ' || (!code && lowerKey === 'z')) {
+        if (!e.repeat) setAbletonBaseOctave((o) => Math.max(2, o - 1));
+        return;
+      }
+      if (code === 'KeyX' || (!code && lowerKey === 'x')) {
+        if (!e.repeat) setAbletonBaseOctave((o) => Math.min(5, o + 1));
+        return;
+      }
+      if (code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        if (!e.repeat) {
+          setSustainOn(true);
+          audioEngine.setSustainPedal(true);
+        }
+        return;
+      }
+
+      const mapping = resolveAbletonKeyOffset(e);
+      if (mapping) {
+        e.preventDefault();
+        if (!e.repeat && !heldKeyToQuantizedRef.current.has(mapping.token)) {
+          const rawMidi = (abletonBaseOctave + 1) * 12 + mapping.semi;
+          triggerLiveNoteOn(rawMidi, 100, mapping.token);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!abletonKeyboardEnabled) return;
+      const code = e.code;
+      if (code === 'Space' || e.key === ' ') {
+        setSustainOn(false);
+        audioEngine.setSustainPedal(false);
+        return;
+      }
+      const mapping = resolveAbletonKeyOffset(e);
+      if (mapping) {
+        const rawMidi = (abletonBaseOctave + 1) * 12 + mapping.semi;
+        triggerLiveNoteOff(rawMidi, mapping.token);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', releaseAllKeyboardNotes);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releaseAllKeyboardNotes);
+      releaseAllKeyboardNotes();
+    };
+  }, [abletonKeyboardEnabled, abletonBaseOctave, triggerLiveNoteOn, triggerLiveNoteOff]);
+
   const stopPlayback = useCallback(() => {
     playbackTimersRef.current.forEach((id) => window.clearTimeout(id));
     playbackTimersRef.current = [];
     audioEngine.stopAll();
     setIsPlaying(false);
+    setPlayingSongId(null);
     setActiveBarIndex(null);
   }, []);
 
@@ -255,12 +677,22 @@ export default function App() {
       return;
     }
     if (bars.length === 0) {
-      showToast('Add at least one chord bar to play.');
+      showToast(isFa ? 'حداقل یک میزان آکورد برای پخش اضافه کنید.' : 'Add at least one chord bar to play.');
       return;
     }
     setIsPlaying(true);
+    setPlayingSongId(null);
     scheduleCycle(effectiveMidiEvents, bars, bpm, instrument);
-  }, [isPlaying, stopPlayback, bars, scheduleCycle, effectiveMidiEvents, bpm, instrument, showToast]);
+  }, [isPlaying, stopPlayback, bars, scheduleCycle, effectiveMidiEvents, bpm, instrument, showToast, isFa]);
+
+  const handlePreviewSavedSong = (song: SavedSongProject) => {
+    stopPlayback();
+    if (song.bars.length === 0) return;
+    const events = compileProgressionToMidiEvents(song.bars, song.tuning, song.swing);
+    setIsPlaying(true);
+    setPlayingSongId(song.id);
+    scheduleCycle(events, song.bars, song.bpm, song.instrument);
+  };
 
   const handleSelectScale = (nextScaleId: string, useDefaultRoot = true) => {
     setScaleId(nextScaleId);
@@ -280,7 +712,7 @@ export default function App() {
       inversion: 0,
       bassQuarterStep: undefined,
     }));
-    setActiveTab('theory');
+    setActiveTab('scales');
   };
 
   const handleAddChordToProgression = (
@@ -306,7 +738,64 @@ export default function App() {
     setBars((prev) => [...prev, newBar]);
     setSelectedBarId(newBar.id);
     setCustomMidiEvents(null);
-    showToast(`Added ${newBar.chordSymbol} to progression`);
+    showToast(
+      isFa ? `آکورد ${newBar.chordSymbol} به پروگرشن اضافه شد` : `Added ${newBar.chordSymbol} to progression`
+    );
+  };
+
+  const handleAddMultipleChordsToProgression = (
+    chords: Array<{
+      rootQuarterStep: number;
+      quality: ChordQuality;
+      inversion?: ChordInversion;
+      bassQuarterStep?: number;
+      degreeLabel?: string;
+    }>
+  ) => {
+    if (chords.length === 0) return;
+    const now = Date.now();
+    const defaultBeats = getDefaultBeatsForTimeSig(timeSignature);
+    const addedBars: ProgressionBar[] = chords.map((ch, idx) => ({
+      id: `bar-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      chordSymbol: formatChordSymbol(
+        ch.rootQuarterStep,
+        ch.quality,
+        tuning,
+        ch.bassQuarterStep
+      ),
+      rootQuarterStep: ch.rootQuarterStep,
+      quality: ch.quality,
+      bassQuarterStep: ch.bassQuarterStep,
+      beats: defaultBeats,
+      inversion: ch.inversion ?? 0,
+      octaveShift: 0,
+      velocity: 92,
+      pattern: instrument === 'guitar' ? 'guitar-strum' : 'arp-up',
+      degreeLabel: ch.degreeLabel,
+    }));
+    setBars((prev) => [...prev, ...addedBars]);
+    setSelectedBarId(addedBars[addedBars.length - 1]?.id ?? null);
+    setCustomMidiEvents(null);
+    showToast(
+      isFa
+        ? `${addedBars.length} آکورد به پروگرشن اضافه شد`
+        : `Added ${addedBars.length} chord(s) to progression`
+    );
+  };
+
+  const handleAuditionChord = (
+    chordRoot: number,
+    quality: ChordQuality,
+    inversion: ChordInversion = 0,
+    bassQuarterStep?: number
+  ) => {
+    setChordSelection({
+      rootQuarterStep: chordRoot,
+      quality,
+      inversion,
+      bassQuarterStep,
+      octave: 4,
+    });
   };
 
   const handleReorderBars = (fromIndex: number, toIndex: number) => {
@@ -367,7 +856,11 @@ export default function App() {
         octave: 4 + loadedBars[0].octaveShift,
       });
     }
-    showToast(`Loaded "${preset.name}" (${preset.genre} · ${preset.bpm} BPM)`);
+    showToast(
+      isFa
+        ? `پروگرشن «${preset.name}» بارگذاری شد (${preset.bpm} ضرب در دقیقه)`
+        : `Loaded "${preset.name}" (${preset.genre} · ${preset.bpm} BPM)`
+    );
   };
 
   const handleExportMidi = async () => {
@@ -377,16 +870,117 @@ export default function App() {
       events: effectiveMidiEvents,
       bpm,
       timeSignature,
-      trackName: `${scaleLabel} - Nava Studio`,
+      trackName: `${scaleLabel} - Chordi`,
       microtonalMode,
     });
     const safeName = `${scaleSlug}_${getQuarterToneMeta(chordSelection.rootQuarterStep).shortName.replace(/[^a-zA-Z0-9]/g, '')}_${bpm}bpm.mid`;
     const result = await exportMidiFile(safeName, bytes);
     showToast(
       result.method === 'tauri'
-        ? `Saved MIDI to ${result.location}`
+        ? isFa
+          ? `فایل میدی در ${result.location} ذخیره شد`
+          : `Saved MIDI to ${result.location}`
+        : isFa
+        ? `فایل ${result.location} دانلود شد (${bytes.byteLength} بایت)`
         : `Downloaded ${result.location} (${bytes.byteLength} bytes)`
     );
+  };
+
+  const handleFullBackup = async (pathHint: string) => {
+    const payload: FullBackupPayload = {
+      app: 'Chordi',
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      project: { scaleId, rootQuarterStep, tuning, instrument, bpm, swing, timeSignature, bars },
+      myLibrary,
+      audioSettings,
+      chordDbState,
+      bestScores,
+    };
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const res = await saveBackupFileWithPicker(
+      `chordi-backup-${dateStamp}`,
+      pathHint,
+      JSON.stringify(payload, null, 2)
+    );
+    if (res.cancelled) return;
+    const nowIso = new Date().toISOString();
+    setLastBackupAt(nowIso);
+    try {
+      localStorage.setItem(LAST_BACKUP_KEY, nowIso);
+    } catch {
+      // Ignore
+    }
+    setBackupReminderMode('none');
+    showToast(
+      isFa
+        ? `پشتیبان کامل در ${res.location} ذخیره شد`
+        : `Full backup saved to ${res.location}`
+    );
+  };
+
+  const handleRestoreBackupFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result)) as Partial<FullBackupPayload & PersistedProject>;
+        if (raw.project) {
+          const p = raw.project;
+          if (p.scaleId !== undefined) setScaleId(p.scaleId);
+          if (typeof p.rootQuarterStep === 'number') setRootQuarterStep(p.rootQuarterStep);
+          if (p.tuning) setTuning(p.tuning);
+          if (p.instrument) setInstrument(p.instrument);
+          if (typeof p.bpm === 'number') setBpm(p.bpm);
+          if (typeof p.swing === 'number') setSwing(p.swing);
+          if (p.timeSignature) setTimeSignature(p.timeSignature);
+          if (Array.isArray(p.bars)) setBars(p.bars);
+        } else {
+          if (raw.scaleId !== undefined) setScaleId(raw.scaleId);
+          if (typeof raw.rootQuarterStep === 'number') setRootQuarterStep(raw.rootQuarterStep);
+          if (raw.tuning) setTuning(raw.tuning);
+          if (raw.instrument) setInstrument(raw.instrument);
+          if (typeof raw.bpm === 'number') setBpm(raw.bpm);
+          if (typeof raw.swing === 'number') setSwing(raw.swing);
+          if (raw.timeSignature) setTimeSignature(raw.timeSignature);
+          if (Array.isArray(raw.bars)) setBars(raw.bars);
+        }
+        if (Array.isArray(raw.myLibrary)) setMyLibrary(raw.myLibrary);
+        if (raw.audioSettings) setAudioSettings({ ...DEFAULT_AUDIO_SETTINGS, ...raw.audioSettings });
+        if (raw.chordDbState) {
+          setChordDbState(raw.chordDbState);
+          saveChordDbState(raw.chordDbState);
+        }
+        if (raw.bestScores) setBestScores({ ...DEFAULT_BEST_SCORES, ...raw.bestScores });
+        setCustomMidiEvents(null);
+        showToast(isFa ? `بک‌آپ ${file.name} با موفقیت بازیابی شد` : `Restored backup ${file.name}`);
+      } catch {
+        showToast(isFa ? 'فایل پشتیبان نامعتبر است' : 'Invalid backup JSON file');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleResetDefaults = () => {
+    stopPlayback();
+    setScaleId(null);
+    setRootQuarterStep(0);
+    setTuning('12tet-approx');
+    setInstrument('piano');
+    setBpm(120);
+    setSwing(0);
+    setTimeSignature('4/4');
+    setBars([]);
+    setSelectedBarId(null);
+    setChordSelection({
+      rootQuarterStep: 0,
+      quality: 'maj',
+      inversion: 0,
+      bassQuarterStep: undefined,
+      octave: 4,
+    });
+    setAudioSettings(DEFAULT_AUDIO_SETTINGS);
+    setCustomMidiEvents(null);
+    showToast(isFa ? 'تنظیمات به حالت استاندارد بازنشانی شد' : 'Reset to standard defaults');
   };
 
   const handleSaveProjectJson = () => {
@@ -396,271 +990,431 @@ export default function App() {
       tuning,
       instrument,
       bpm,
+      swing,
       timeSignature,
       bars,
     };
     exportJsonProjectDownload(`${activeScale?.id ?? 'free-chord'}-session`, JSON.stringify(payload, null, 2));
-    showToast('Exported offline .nava.json project');
+    showToast(isFa ? 'پروژه آفلاین .chordi.json ذخیره شد' : 'Exported offline .chordi.json project');
   };
 
-  const handleImportProjectJson = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as Partial<PersistedProject>;
-        if (parsed.scaleId !== undefined) setScaleId(parsed.scaleId);
-        if (typeof parsed.rootQuarterStep === 'number') setRootQuarterStep(parsed.rootQuarterStep);
-        if (parsed.tuning) setTuning(parsed.tuning);
-        if (parsed.instrument) setInstrument(parsed.instrument);
-        if (typeof parsed.bpm === 'number') setBpm(parsed.bpm);
-        if (parsed.timeSignature) setTimeSignature(parsed.timeSignature);
-        if (Array.isArray(parsed.bars)) setBars(parsed.bars);
-        setCustomMidiEvents(null);
-        showToast(`Loaded project ${file.name}`);
-      } catch {
-        showToast('Invalid .nava.json project file');
+  const handleUpdateChordDb = async () => {
+    try {
+      const res = await updateSongChordDatabase(chordDbState);
+      setChordDbState(res.state);
+      showToast(
+        isFa
+          ? `دیتابیس آکوردها بروزرسانی شد (${res.addedCount} آهنگ جدید اضافه شد)`
+          : `Song database updated (${res.addedCount} new songs added)`
+      );
+    } catch (err) {
+      showToast(
+        isFa
+          ? `خطا در بروزرسانی دیتابیس: ${String(err)}`
+          : `Database update failed: ${String(err)}`
+      );
+    }
+  };
+
+  const handleSaveSong = (song: SavedSongProject) => {
+    setMyLibrary((prev) => {
+      const idx = prev.findIndex((s) => s.id === song.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = song;
+        return next;
       }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+      return [song, ...prev];
+    });
+    showToast(
+      isFa ? `قطعه "${song.name}" در کتابخانه من ذخیره شد` : `Saved "${song.name}" to My Library`
+    );
+  };
+
+  // Mouse click on piano keyboard inside Live mode pushes note into chord detector briefly
+  const handlePlayPianoStageKey = (midi: number, centOffset: number) => {
+    if (activeTab === 'live') {
+      const q = quantizeMidiToScale(midi, scaleId, rootQuarterStep, scaleLockEnabled);
+      if (q.wasSnapped) {
+        setLastQuantizeNotice(`${q.originalLabel} → ${q.quantizedLabel}`);
+        window.setTimeout(() => setLastQuantizeNotice(null), 1500);
+      }
+      audioEngine.triggerNote(q.quantizedMidi, centOffset, instrument, 96, 1.35);
+      setLiveMidiNotes((prev) =>
+        prev.includes(q.quantizedMidi) ? prev : [...prev, q.quantizedMidi].sort((a, b) => a - b)
+      );
+      if (liveClearTimerRef.current) window.clearTimeout(liveClearTimerRef.current);
+      liveClearTimerRef.current = window.setTimeout(() => {
+        setLiveMidiNotes([]);
+      }, sustainOn ? 4000 : 1800);
+      return;
+    }
+    const q = quantizeMidiToScale(midi, scaleId, rootQuarterStep, scaleLockEnabled);
+    if (q.wasSnapped) {
+      setLastQuantizeNotice(`${q.originalLabel} → ${q.quantizedLabel}`);
+      window.setTimeout(() => setLastQuantizeNotice(null), 1400);
+    }
+    audioEngine.triggerNote(q.quantizedMidi, centOffset, instrument, 96, 1.2);
   };
 
   return (
-    <div className="min-h-screen text-slate-100 flex flex-col">
-      {/* Top Bar Contract: 3 clean Liquid Glass zones separated by gap-8 */}
-      <header className="h-14 border-b border-white/10 bg-black/50 backdrop-blur-2xl px-6 flex items-center justify-between gap-8 sticky top-0 z-30 shadow-[0_8px_30px_rgba(0,0,0,0.45)]">
+    <PreviewInstrumentProvider instrument={instrument} bpm={bpm} timeSignature={timeSignature}>
+    <div className="min-h-screen flex flex-col">
+      {/* Top Bar: Luxury Blue-Pink Liquid Glass Header with Brand Icon, Nav Icons, Studio/Academy & Settings LAST */}
+      <header className="chordi-header h-15 border-b px-4 md:px-5 flex items-center justify-between gap-3 sticky top-0 z-50 shadow-[0_10px_32px_rgba(0,0,0,0.16)] dark:shadow-[0_10px_32px_rgba(0,0,0,0.28)]">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('theory');
           }}
-          className="text-lg font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0 flex items-center gap-2"
-          style={{ fontFamily: 'var(--font-display)' }}
+          className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
         >
-          <span className="w-2.5 h-2.5 rounded-full bg-[#22FF88] neon-glow-subtle" />
-          Nava Studio
+          <ChordiLogo size={32} className="transition-transform group-hover:scale-105" />
+          <span className="text-lg font-display font-bold tracking-tight brand-gradient-text">
+            {t.appName}
+          </span>
         </a>
 
-        <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Workspace Navigation">
+        <nav
+          className="flex items-center gap-1 md:gap-2 overflow-x-auto no-scrollbar"
+          aria-label={isFa ? 'ناوبری بخش‌های کاری' : 'Workspace Navigation'}
+        >
           {(
             [
-              { id: 'theory', label: 'Theory & Chords' },
-              { id: 'camelot', label: 'Camelot Wheel' },
-              { id: 'progression', label: 'Progression' },
-              { id: 'midi', label: 'MIDI & DAW' },
+              { id: 'theory', label: t.navTheory, Icon: BookOpen },
+              { id: 'scales', label: t.navScales, Icon: SlidersHorizontal },
+              { id: 'camelot', label: t.navCamelot, Icon: Disc3 },
+              { id: 'progression', label: t.navProgression, Icon: Layers },
+              { id: 'library', label: t.navLibrary, Icon: Bookmark },
+              { id: 'live', label: t.navLive, Icon: Radio },
+              { id: 'midi', label: t.navMidi, Icon: Sliders },
+              { id: 'analyze', label: t.navAnalyze, Icon: AudioWaveform },
+              { id: 'tutorial', label: t.navTutorial, Icon: GraduationCap },
             ] as const
-          ).map((tab) => {
-            const isActive = activeTab === tab.id;
+          ).map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
             return (
               <button
-                key={tab.id}
+                key={id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`py-4 text-sm font-medium border-b-2 transition-all whitespace-nowrap shrink-0 ${
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'border-[#22FF88] text-[#22FF88] drop-shadow-[0_0_10px_rgba(34,255,136,0.45)]'
-                    : 'border-transparent text-slate-400 hover:text-slate-100'
+                    ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#38BDF8] dark:text-sky-300 neon-glow-subtle'
+                    : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/6'
                 }`}
               >
-                {tab.label}
+                <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#EC4899]' : ''}`} />
+                <span>{label}</span>
               </button>
             );
           })}
-        </nav>
 
-        <div className="shrink-0">
+          {/* Settings moved to the VERY LAST option in the header nav */}
           <button
             type="button"
-            onClick={() => void handleExportMidi()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#22FF88] hover:bg-[#52FFA2] text-[#050608] text-xs font-semibold transition-all neon-glow-subtle whitespace-nowrap shrink-0"
+            onClick={() => setIsSettingsOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border border-transparent text-slate-400 hover:text-[#EC4899] hover:bg-white/6 transition-all whitespace-nowrap shrink-0"
           >
-            <Download className="w-3.5 h-3.5" />
-            Export MIDI
+            <Settings className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.settingsBtn}</span>
           </button>
-        </div>
+        </nav>
       </header>
 
-      {/* Studio Transport & Tuning Toolbar (Liquid Glass) */}
-      <div className="border-b border-white/8 bg-black/35 backdrop-blur-xl px-6 py-2.5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+      {/* Secondary Toolbar: Tuning System on LEFT, Instrument Switch Center, Active Key + Scales Index FAR RIGHT */}
+      <div
+        dir="ltr"
+        className="relative z-40 border-b border-slate-200 dark:border-white/10 bg-white/95 dark:bg-black/45 backdrop-blur-xl px-4 md:px-5 py-2 grid grid-cols-1 md:grid-cols-3 items-center gap-3 shadow-sm dark:shadow-none"
+      >
+        {/* LEFT Side: Tuning System Dropdown (crisp opaque panel, strong readable typography) */}
+        <div ref={tuningDropdownRef} className="relative flex items-center gap-2" dir={isFa ? 'rtl' : 'ltr'}>
+          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+            {t.tuningSystem}
+          </span>
           <button
             type="button"
-            onClick={() => setShowTreeDrawer((s) => !s)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border transition-all ${
-              showTreeDrawer
-                ? 'bg-[#22FF88]/18 border-[#22FF88]/65 text-[#22FF88] shadow-[0_0_14px_rgba(34,255,136,0.22)]'
-                : 'bg-white/6 hover:bg-white/12 border-white/12 text-slate-200'
-            }`}
-            title="Open Sliding Theory Library Menu"
+            aria-haspopup="listbox"
+            aria-expanded={isTuningMenuOpen}
+            aria-label={t.tuningSystem}
+            onClick={() => setIsTuningMenuOpen((open) => !open)}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 hover:border-[#0284C7] dark:hover:border-[#38BDF8] shadow-sm text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap transition-colors duration-100"
           >
-            {showTreeDrawer ? (
-              <PanelLeftClose className="w-3.5 h-3.5 text-[#22FF88]" />
-            ) : (
-              <PanelLeftOpen className="w-3.5 h-3.5 text-[#22FF88]" />
-            )}
-            Library Menu
+            <span className="text-[#0284C7] dark:text-[#38BDF8] font-bold">
+              {TUNING_OPTIONS_I18N[lang][tuning].label}
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-slate-600 dark:text-slate-300 transition-transform duration-100 ${
+                isTuningMenuOpen ? 'rotate-180 text-[#DB2777] dark:text-[#EC4899]' : ''
+              }`}
+            />
           </button>
 
-          <div className="flex items-center gap-2 pr-3 border-r border-white/10">
-            <span className="font-semibold text-slate-100">
-              {activeScale ? activeScale.name : 'No Scale'}
+          <AnimatePresence>
+            {isTuningMenuOpen && (
+              <motion.div
+                role="listbox"
+                initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                transition={{ duration: 0.08 }}
+                className="absolute left-0 top-full mt-1.5 w-72 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-1.5 z-[60] shadow-2xl"
+                dir={isFa ? 'rtl' : 'ltr'}
+              >
+                {TUNING_IDS.map((id) => {
+                  const opt = TUNING_OPTIONS_I18N[lang][id];
+                  const selected = tuning === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => {
+                        setTuning(id);
+                        setBars((prev) =>
+                          prev.map((b) => ({
+                            ...b,
+                            chordSymbol: formatChordSymbol(
+                              b.rootQuarterStep,
+                              b.quality,
+                              id,
+                              b.bassQuarterStep
+                            ),
+                          }))
+                        );
+                        setIsTuningMenuOpen(false);
+                      }}
+                      className={`w-full text-start px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-colors duration-75 ${
+                        selected
+                          ? 'bg-sky-100/90 dark:bg-gradient-to-r dark:from-[#38BDF8]/22 dark:to-[#EC4899]/18 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                          : 'text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate">
+                          {opt.label}
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                          {opt.detail}
+                        </div>
+                      </div>
+                      {selected && (
+                        <Check className="w-4 h-4 text-[#DB2777] dark:text-[#EC4899] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Center Instrument Toggle (Switches audio AND all chord previews between Piano Keyboard & Guitar Fretboard) */}
+        <div
+          className="flex items-center justify-self-center gap-1 bg-slate-100 dark:bg-black/45 p-0.5 rounded-xl border border-slate-300 dark:border-white/15 shadow-sm"
+          dir={isFa ? 'rtl' : 'ltr'}
+        >
+          {(['piano', 'guitar'] as const).map((inst) => (
+            <button
+              key={inst}
+              type="button"
+              onClick={() => {
+                setInstrument(inst);
+                setInstrumentDockMode(inst);
+              }}
+              className={`px-3.5 py-1 rounded-lg text-xs font-semibold transition-all duration-100 ${
+                instrument === inst
+                  ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white shadow-sm'
+                  : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {inst === 'piano' ? t.piano : t.guitar}
+            </button>
+          ))}
+        </div>
+
+        {/* FAR RIGHT Side: Scales Index Button & Active Scale with short key symbol (e.g., Dm) */}
+        <div className="flex items-center justify-end justify-self-end gap-2.5 text-xs w-full md:w-auto" dir={isFa ? 'rtl' : 'ltr'}>
+          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 px-2 border-e border-slate-300 dark:border-white/12">
+            {activeScale && (
+              <span
+                dir="ltr"
+                className="font-mono font-extrabold text-[11px] px-1.5 py-0.5 rounded-md bg-gradient-to-r from-[#0369A1]/14 to-[#DB2777]/14 border border-[#0369A1]/35 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#38BDF8]"
+              >
+                {getQuarterToneMeta(rootQuarterStep).shortName}
+                {activeScale.treeGroup === 'minor' ||
+                activeScale.id.includes('minor') ||
+                activeScale.id === 'dorian' ||
+                activeScale.id === 'phrygian' ||
+                activeScale.id === 'locrian'
+                  ? 'm'
+                  : ''}
+              </span>
+            )}
+            <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              {activeScale ? (isFa ? activeScale.persianName : activeScale.name) : t.noScale}
             </span>
-            <span className="text-slate-600">·</span>
-            <span className="font-mono text-[#22FF88]">
-              {activeScale
-                ? getQuarterToneMeta(rootQuarterStep).fullName
-                : `Chord: ${activeChord.label}`}
-            </span>
-            <span className="text-slate-600">·</span>
-            <span className="font-mono text-slate-300">
+            <span className="text-slate-400">·</span>
+            <span className="font-mono font-semibold text-[#DB2777] dark:text-[#EC4899] whitespace-nowrap" dir="ltr">
               {camelotBridge.primary.camelotCode} / {camelotBridge.primary.openKeyCode}
             </span>
           </div>
 
-          <div className="flex items-center gap-1 bg-black/45 p-0.5 rounded-lg border border-white/10">
-            {(
-              [
-                { id: '24tet-vaziri', label: '24-TET Vaziri' },
-                { id: 'traditional-farhat', label: 'Farhat Acoustic' },
-                { id: '12tet-approx', label: '12-TET Safe' },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTuning(t.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all whitespace-nowrap ${
-                  tuning === t.id
-                    ? 'bg-[#22FF88]/20 text-[#22FF88] shadow-[0_0_10px_rgba(34,255,136,0.18)]'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 bg-black/45 p-0.5 rounded-lg border border-white/10">
-            {(['piano', 'guitar'] as const).map((inst) => (
-              <button
-                key={inst}
-                type="button"
-                onClick={() => {
-                  setInstrument(inst);
-                  setInstrumentDockMode(inst);
-                }}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-all ${
-                  instrument === inst
-                    ? 'bg-[#22FF88]/20 text-[#22FF88] shadow-[0_0_10px_rgba(34,255,136,0.18)]'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {inst}
-              </button>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowTreeDrawer((s) => !s)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border transition-all duration-100 whitespace-nowrap font-semibold shrink-0 ${
+              showTreeDrawer
+                ? 'bg-[#38BDF8]/18 border-[#0284C7]/60 dark:border-[#38BDF8]/65 text-[#0284C7] dark:text-[#38BDF8]'
+                : 'glass-btn text-slate-900 dark:text-slate-100'
+            }`}
+          >
+            {showTreeDrawer ? (
+              <PanelLeftClose className="w-3.5 h-3.5 text-[#DB2777] dark:text-[#EC4899]" />
+            ) : (
+              <PanelLeftOpen className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
+            )}
+            {t.libraryMenu}
+          </button>
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+      {/* Non-Overlapping Sticky Player Strip: sits strictly BELOW the header with ZERO layout jump on play */}
+      <div className="sticky top-[60px] z-30 pointer-events-none px-4 pt-2 pb-1 h-[54px] flex items-center justify-center">
+        <div
+          className={`pointer-events-auto flex items-center gap-2 text-xs max-w-[96vw] overflow-x-auto transition-shadow duration-150 ${
+            isScrolled
+              ? 'dynamic-island-pill rounded-full px-3 py-1.5 shadow-[0_10px_28px_rgba(2,132,199,0.2)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.6)]'
+              : 'bg-white/95 dark:bg-[#0D1322]/92 border border-slate-300 dark:border-white/15 backdrop-blur-xl rounded-2xl px-3.5 py-1.5 shadow-sm'
+          }`}
+        >
           <button
             type="button"
             onClick={togglePlayback}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-semibold whitespace-nowrap transition-colors duration-100 ${
               isPlaying
-                ? 'bg-rose-500 text-white hover:bg-rose-400 shadow-[0_0_16px_rgba(244,63,94,0.45)]'
-                : 'bg-[#22FF88]/15 text-[#22FF88] hover:bg-[#22FF88]/25 border border-[#22FF88]/50'
+                ? 'bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.5)]'
+                : 'glass-btn-neon'
             }`}
           >
             {isPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-            {isPlaying ? 'Stop' : 'Play'}
+            <span>{isPlaying ? t.stop : t.play}</span>
           </button>
 
-          <label className="flex items-center gap-1.5 text-slate-400">
-            <span>BPM</span>
-            <input
-              type="number"
-              min={40}
-              max={220}
-              value={bpm}
-              onChange={(e) => setBpm(Math.max(40, Math.min(220, Number(e.target.value) || 120)))}
-              className="w-14 bg-black/45 border border-white/12 text-slate-100 font-mono tabular-nums rounded-lg px-2 py-1"
-            />
-          </label>
-
-          <select
-            aria-label="Time Signature"
-            value={timeSignature}
-            onChange={(e) => setTimeSignature(e.target.value as TimeSignature)}
-            className="bg-black/45 border border-white/12 text-slate-100 font-mono rounded-lg px-2 py-1"
+          <span
+            className="font-semibold text-[11px] text-[#0369A1] dark:text-[#38BDF8] tabular-nums whitespace-nowrap px-1"
+            dir={isFa ? 'rtl' : 'ltr'}
           >
-            <option value="4/4">4/4</option>
-            <option value="3/4">3/4</option>
-            <option value="6/8">6/8 (Shirazi)</option>
-            <option value="2/4">2/4 (Reng)</option>
-            <option value="7/8">7/8</option>
-          </select>
+            {isFa ? `${bpm} ضرب · ${timeSignature}` : `${bpm} BPM · ${timeSignature}`}
+          </span>
 
-          <label className="flex items-center gap-1.5 text-slate-400" title="Master Volume">
-            <Volume2 className="w-3.5 h-3.5" />
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.02}
-              value={volume}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setVolume(v);
-                audioEngine.setMasterVolume(v);
-              }}
-              className="w-16 accent-[#22FF88]"
-            />
-          </label>
+          {(isFloatingPlayerExpanded || !isScrolled) && (
+            <>
+              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-400 border-s border-slate-300 dark:border-white/15 ps-2">
+                <input
+                  type="number"
+                  min={40}
+                  max={220}
+                  value={bpm}
+                  onChange={(e) => setBpm(Math.max(40, Math.min(220, Number(e.target.value) || 120)))}
+                  className="w-12 bg-slate-50 dark:bg-black/35 border border-slate-300 dark:border-white/14 text-slate-900 dark:text-slate-100 font-mono tabular-nums rounded-lg px-1.5 py-0.5"
+                />
+              </label>
 
-          <div className="flex items-center gap-1.5 pl-2 border-l border-white/10">
+              <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                <span className="hidden sm:inline">{t.swingLabel}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={75}
+                  step={1}
+                  value={swing}
+                  onChange={(e) => setSwing(Number(e.target.value))}
+                  className="w-14 accent-[#EC4899]"
+                />
+                <span className="font-mono text-[#DB2777] dark:text-[#EC4899] tabular-nums w-7" dir="ltr">
+                  {swing}%
+                </span>
+              </label>
+
+              <select
+                aria-label={isFa ? 'کسر میزان' : 'Time Signature'}
+                value={timeSignature}
+                onChange={(e) => setTimeSignature(e.target.value as TimeSignature)}
+                className="bg-white dark:bg-black/35 border border-slate-300 dark:border-white/14 text-slate-900 dark:text-slate-100 font-mono rounded-lg px-1.5 py-0.5"
+              >
+                <option value="4/4">4/4</option>
+                <option value="3/4">3/4</option>
+                <option value="6/8">{isFa ? '۶/۸' : '6/8'}</option>
+                <option value="2/4">{isFa ? '۲/۴' : '2/4'}</option>
+                <option value="7/8">7/8</option>
+              </select>
+
+              <label
+                className="hidden sm:flex items-center gap-1 text-slate-700 dark:text-slate-300"
+                title={t.masterVolume}
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={volume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setVolume(v);
+                    audioEngine.setMasterVolume(v);
+                  }}
+                  className="w-14 accent-[#38BDF8]"
+                />
+              </label>
+            </>
+          )}
+
+          {isScrolled && (
             <button
               type="button"
-              onClick={handleSaveProjectJson}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-slate-300"
-              title="Export .nava.json project offline"
+              onClick={() => setIsFloatingPlayerExpanded((e) => !e)}
+              className="p-1 rounded-full text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors duration-100"
+              title={
+                isFloatingPlayerExpanded
+                  ? isFa
+                    ? 'جمع کردن پخش‌کننده'
+                    : 'Collapse player'
+                  : isFa
+                  ? 'باز کردن تنظیمات سریع'
+                  : 'Expand quick controls'
+              }
+              aria-label={isFloatingPlayerExpanded ? (isFa ? 'جمع کردن' : 'Collapse player') : isFa ? 'باز کردن' : 'Expand player'}
             >
-              <Save className="w-3 h-3" />
-              Save
+              {isFloatingPlayerExpanded ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-slate-300"
-              title="Open .nava.json project"
-            >
-              <FolderOpen className="w-3 h-3" />
-              Open
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json"
-              onChange={handleImportProjectJson}
-              className="hidden"
-            />
-          </div>
+          )}
         </div>
       </div>
 
       {statusMessage && (
-        <div className="bg-[#22FF88]/15 border-b border-[#22FF88]/40 backdrop-blur-md px-6 py-2 text-xs text-[#22FF88] font-medium">
+        <div className="bg-[#38BDF8]/16 border-b border-[#38BDF8]/45 backdrop-blur-md px-6 py-2 text-xs text-[#38BDF8] font-medium">
           {statusMessage}
         </div>
       )}
 
-      {/* Sliding Liquid Glass Tree Navigation Drawer (Closed by Default) */}
+      {/* Sliding Liquid Glass Tree Navigation Drawer */}
       <TheoryTreeNav
         isOpen={showTreeDrawer}
         activeScaleId={scaleId}
         activeChordQuality={activeChord.quality}
+        activeRootQuarterStep={chordSelection.rootQuarterStep}
+        activeInversion={chordSelection.inversion}
+        activeOctave={chordSelection.octave}
+        tuning={tuning}
         selectedMood={selectedMood}
         selectedGenre={selectedGenre}
         onClose={() => setShowTreeDrawer(false)}
@@ -688,8 +1442,46 @@ export default function App() {
         }}
       />
 
-      {/* Main Studio Workspace & Instrument Stage */}
-      <main className="flex-1 max-w-[1560px] w-full mx-auto px-6 py-6 flex flex-col gap-6">
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        audioSettings={audioSettings}
+        onUpdateAudioSettings={(patch) => setAudioSettings((prev) => ({ ...prev, ...patch }))}
+        connectedMidiInputName={connectedMidiInputName}
+        onMidiInputConnected={(name, id) => {
+          setConnectedMidiInputName(name);
+          setAudioSettings((prev) => ({
+            ...prev,
+            preferredMidiInputId: id,
+            preferredMidiInputName: name ?? '',
+          }));
+        }}
+        runtimeEnv={runtimeEnv}
+        lastBackupAt={lastBackupAt}
+        backupPathHint={backupPathHint}
+        onChangeBackupPathHint={(path) => {
+          setBackupPathHint(path);
+          try {
+            localStorage.setItem(BACKUP_PATH_KEY, path);
+          } catch {
+            // Ignore
+          }
+        }}
+        onSaveProject={handleSaveProjectJson}
+        onLoadProjectFile={handleRestoreBackupFile}
+        onTriggerBackup={handleFullBackup}
+        onRestoreBackupFile={handleRestoreBackupFile}
+        onResetDefaults={handleResetDefaults}
+        chordDbState={chordDbState}
+        onUpdateChordDb={handleUpdateChordDb}
+        theme={theme}
+        onChangeTheme={setTheme}
+        instrument={instrument}
+      />
+
+      {/* Main Studio Workspace & Interactive Instrument Stage */}
+      <main className="relative z-10 flex-1 max-w-[1560px] w-full mx-auto px-5 py-6 flex flex-col gap-6">
         {activeTab === 'theory' && (
           <TheoryExplorer
             scaleId={scaleId}
@@ -698,11 +1490,11 @@ export default function App() {
             instrument={instrument}
             activeChord={activeChord}
             onOpenTreeDrawer={() => setShowTreeDrawer(true)}
+            onOpenScalesTab={() => setActiveTab('scales')}
             onSelectRoot={(q) => {
               setRootQuarterStep(q);
               setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
             }}
-            onClearScale={() => setScaleId(null)}
             onSelectCustomChord={(r, q, inv = 0, bass) =>
               setChordSelection((prev) => ({
                 ...prev,
@@ -713,6 +1505,22 @@ export default function App() {
               }))
             }
             onAddChordToProgression={handleAddChordToProgression}
+          />
+        )}
+
+        {activeTab === 'scales' && (
+          <ScaleExplorer
+            scaleId={scaleId}
+            rootQuarterStep={rootQuarterStep}
+            tuning={tuning}
+            instrument={instrument}
+            onOpenTreeDrawer={() => setShowTreeDrawer(true)}
+            onSelectScale={(id) => handleSelectScale(id, false)}
+            onSelectRoot={(q) => {
+              setRootQuarterStep(q);
+              setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
+            }}
+            onClearScale={() => setScaleId(null)}
           />
         )}
 
@@ -733,7 +1541,11 @@ export default function App() {
                 setScaleId(isMajor ? 'major' : 'natural-minor');
               }
               setActiveTab('theory');
-              showToast(`Synced tonic to ${getQuarterToneMeta(pc12 * 2).fullName}`);
+              showToast(
+                isFa
+                  ? `تونیک با ${getQuarterToneMeta(pc12 * 2).persianName} همگام‌سازی شد`
+                  : `Synced tonic to ${getQuarterToneMeta(pc12 * 2).fullName}`
+              );
             }}
           />
         )}
@@ -744,8 +1556,10 @@ export default function App() {
             activeBarIndex={activeBarIndex}
             isPlaying={isPlaying}
             bpm={bpm}
+            swingPct={swing}
             timeSignature={timeSignature}
             tuning={tuning}
+            instrument={instrument}
             selectedMood={selectedMood}
             selectedGenre={selectedGenre}
             selectedBpmBand={selectedBpmBand}
@@ -756,7 +1570,12 @@ export default function App() {
             onChangeBpmBand={setSelectedBpmBand}
             onChangeFilterKey={setSelectedFilterKey}
             onChangeProgressionSearch={setProgressionSearch}
+            onChangeSwingPct={setSwing}
+            onSaveToLibrary={() => setActiveTab('library')}
             onLoadPreset={handleLoadPreset}
+            onAddChordDirect={handleAddChordToProgression}
+            onAddMultipleChords={handleAddMultipleChordsToProgression}
+            onAuditionChord={handleAuditionChord}
             onUpdateBar={(id, patch) => {
               setBars((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
               setCustomMidiEvents(null);
@@ -795,7 +1614,7 @@ export default function App() {
               handleAddChordToProgression(
                 chordSelection.rootQuarterStep,
                 chordSelection.quality,
-                'Bar',
+                isFa ? 'میزان' : 'Bar',
                 chordSelection.inversion,
                 chordSelection.bassQuarterStep
               )
@@ -846,6 +1665,86 @@ export default function App() {
                 octave: 4 + bar.octaveShift,
               });
             }}
+            onApplyPatternToAll={(pat) => {
+              setBars((prev) => prev.map((b) => ({ ...b, pattern: pat })));
+              setCustomMidiEvents(null);
+            }}
+          />
+        )}
+
+        {activeTab === 'library' && (
+          <MyLibraryPanel
+            songs={myLibrary}
+            worldSongs={allSongs}
+            currentBars={bars}
+            currentBpm={bpm}
+            currentSwing={swing}
+            currentTimeSignature={timeSignature}
+            currentScaleId={scaleId}
+            currentRootQuarterStep={rootQuarterStep}
+            currentTuning={tuning}
+            currentInstrument={instrument}
+            playingSongId={playingSongId}
+            onSaveSong={handleSaveSong}
+            onDeleteSong={(id) => {
+              setMyLibrary((prev) => prev.filter((s) => s.id !== id));
+              if (playingSongId === id) stopPlayback();
+            }}
+            onLoadSong={(song) => {
+              stopPlayback();
+              setScaleId(song.scaleId);
+              setRootQuarterStep(song.rootQuarterStep);
+              setTuning(song.tuning);
+              setInstrument(song.instrument);
+              setBpm(song.bpm);
+              setSwing(song.swing);
+              setTimeSignature(song.timeSignature);
+              setBars(song.bars.map((b, i) => ({ ...b, id: `loaded-${Date.now()}-${i}` })));
+              setCustomMidiEvents(null);
+              setActiveTab('progression');
+              showToast(isFa ? `قطعه "${song.name}" بارگذاری شد` : `Loaded "${song.name}"`);
+            }}
+            onPreviewSong={handlePreviewSavedSong}
+            onStopPreview={stopPlayback}
+            onDuplicateSong={(song) => {
+              const now = new Date().toISOString();
+              handleSaveSong({
+                ...song,
+                id: `song-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                name: `${song.name} (${isFa ? 'کپی' : 'Copy'})`,
+                createdAt: now,
+                updatedAt: now,
+              });
+            }}
+            onAuditionChord={handleAuditionChord}
+            onAddChordsToProgression={handleAddMultipleChordsToProgression}
+            onUpdateWorldDb={handleUpdateChordDb}
+          />
+        )}
+
+        {activeTab === 'live' && (
+          <LivePracticePanel
+            tuning={tuning}
+            instrument={instrument}
+            liveDetection={liveDetection}
+            activeMidiNotes={liveMidiNotes}
+            lastQuantizeNotice={lastQuantizeNotice}
+            abletonKeyboardEnabled={abletonKeyboardEnabled}
+            onToggleAbletonKeyboard={() => setAbletonKeyboardEnabled((s) => !s)}
+            keyboardOctave={abletonBaseOctave}
+            onChangeKeyboardOctave={setAbletonBaseOctave}
+            sustainOn={sustainOn}
+            onToggleSustain={toggleSustainPedal}
+            connectedMidiInputName={connectedMidiInputName}
+            allSongs={allSongs}
+            bestScores={bestScores}
+            onRecordPracticeScore={(score: PracticeScoreBreakdown) => {
+              setBestScores((prev) => ({
+                ...prev,
+                [score.level]: Math.max(prev[score.level] ?? 0, score.totalScore),
+              }));
+            }}
+            onClearHeldNotes={() => setLiveMidiNotes([])}
           />
         )}
 
@@ -853,41 +1752,241 @@ export default function App() {
           <MidiEditorPanel
             events={effectiveMidiEvents}
             bpm={bpm}
+            swingPct={swing}
             timeSignature={timeSignature}
             instrument={instrument}
             runtimeEnv={runtimeEnv}
             microtonalMode={microtonalMode}
+            scaleId={scaleId}
+            rootQuarterStep={rootQuarterStep}
+            tuning={tuning}
+            onChangeSwingPct={setSwing}
             onChangeMicrotonalMode={setMicrotonalMode}
             onUpdateEvents={(ev) => setCustomMidiEvents(ev)}
             onRegenerateFromProgression={() => {
               setCustomMidiEvents(null);
-              showToast('MIDI notes resynced from Chord Progression');
+              showToast(
+                isFa
+                  ? 'نت‌های میدی از پروگرشن آکورد همگام‌سازی شدند'
+                  : 'MIDI notes resynced from Chord Progression'
+              );
             }}
             onExportMidi={handleExportMidi}
+          />
+        )}
+
+        {activeTab === 'analyze' && (
+          <AudioAnalysisPanel
+            instrument={instrument}
+            onApplyDetectedKey={(rootQS, isMajor, detectedBpm) => {
+              setRootQuarterStep(rootQS);
+              setScaleId(isMajor ? 'major' : 'natural-minor');
+              if (detectedBpm >= 40 && detectedBpm <= 240) {
+                setBpm(detectedBpm);
+              }
+              setChordSelection((prev) => ({
+                ...prev,
+                rootQuarterStep: rootQS,
+                quality: isMajor ? 'maj' : 'min',
+              }));
+              showToast(
+                isFa
+                  ? `کلید و سرعت تشخیص‌داده‌شده (${detectedBpm} ضرب) اعمال شد`
+                  : `Applied detected key and tempo (${detectedBpm} BPM)`
+              );
+            }}
+            onSendChordsToProgression={(chords) => {
+              handleAddMultipleChordsToProgression(
+                chords.map((c) => ({
+                  rootQuarterStep: c.rootQuarterStep,
+                  quality: c.quality,
+                }))
+              );
+              setActiveTab('progression');
+            }}
+          />
+        )}
+
+        {activeTab === 'tutorial' && (
+          <TutorialPage instrument={instrument} tuning={tuning} />
+        )}
+
+        {/* Contextual Bottom Page Footer Banner (100% single-language pure!) */}
+        {activeTab === 'theory' && (
+          <PageFooterBanner
+            kicker={isFa ? 'کتابخانه آکورد · صفحه‌کلید' : 'CHORD LIBRARY · KEYBED'}
+            heading={isFa ? 'آکوردها را ببینید، بشنوید، بسازید' : 'See, Hear & Craft Every Chord'}
+            description={
+              isFa
+                ? 'کلید و گام فعال را از فهرست گام‌ها یا نوار بالایی تنظیم کنید. نوت بیس با رنگ نارنجی-قرمز و نشان بیس روی ساز نمایش داده می‌شود.'
+                : 'Adjust your active key and scale anytime. Bass notes glow orange-red with a B label across the synchronized keyboards.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · نوازندگی زنده' : 'NEXT · LIVE PLAY'}
+            nextLabel={isFa ? 'رفتن به نوازندگی زنده' : 'Go to Live Play'}
+            nextSub={isFa ? 'تمرین و تشخیص آکورد' : 'Chord detection'}
+            nextBadge={camelotBridge.primary.camelotCode}
+            nextIcon={<Radio className="w-5 h-5" />}
+            onNext={() => setActiveTab('live')}
+            secondaryLabel={isFa ? 'شروع آموزش از صفر' : 'Start Theory Academy'}
+            onSecondary={() => setActiveTab('tutorial')}
+          />
+        )}
+        {activeTab === 'scales' && (
+          <PageFooterBanner
+            kicker={isFa ? 'گام‌ها و دستگاه‌ها · ربع‌پرده' : 'SCALES & MODES · 24-TET'}
+            heading={isFa ? 'هر گام و دستگاهی روی کلاویه‌ها' : 'Visualize Scales & Dastgahs'}
+            description={
+              isFa
+                ? 'از ماژور و مینور تا مدهای کلیسایی، جاز و دستگاه‌های اصیل ایرانی با پشتیبانی دقیق ربع‌پرده.'
+                : 'Explore Major, Minor, Church modes, Jazz, and microtonal Iranian Dastgahs with exact cent pitch.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · پروگرشن' : 'NEXT · PROGRESSION'}
+            nextLabel={isFa ? 'رفتن به پروگرشن' : 'Open Progression'}
+            nextSub={isFa ? '۶۵۰+ الگو و تحلیل انرژی' : '650+ presets & analysis'}
+            nextIcon={<Layers className="w-5 h-5" />}
+            onNext={() => setActiveTab('progression')}
+          />
+        )}
+        {activeTab === 'camelot' && (
+          <PageFooterBanner
+            kicker={isFa ? 'چرخه میکس · ترکیب هارمونیک' : 'CAMELOT WHEEL · HARMONIC MIXING'}
+            heading={isFa ? 'کلید را انتخاب کردید؛ حالا آکوردها را بچینید' : 'Key Locked — Now Build Your Sequence'}
+            description={
+              isFa
+                ? 'کلید فعال به استودیو و پروگرشن منتقل می‌شود. آکوردهای هم‌کلید را کنار هم بگذارید و انرژی آن را تا امتیاز ۱۰ تحلیل کنید.'
+                : 'Your selected Camelot key syncs across the studio. Sequence compatible chords and score their energy arc.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · استودیو' : 'NEXT · STUDIO'}
+            nextLabel={isFa ? 'رفتن به استودیو' : 'Open Studio'}
+            nextSub={isFa ? 'پیانو رول و ضبط زنده' : 'Piano roll & live record'}
+            nextIcon={<Sliders className="w-5 h-5" />}
+            onNext={() => setActiveTab('midi')}
+            secondaryLabel={isFa ? 'نواختن زنده' : 'Live Play'}
+            onSecondary={() => setActiveTab('live')}
+          />
+        )}
+        {activeTab === 'progression' && (
+          <PageFooterBanner
+            kicker={isFa ? 'استودیو پروگرشن · تحلیل آفلاین' : 'PROGRESSION STUDIO · OFFLINE ANALYSIS'}
+            heading={isFa ? 'پروگرشن را به پیانو رول ببرید' : 'Bring Your Progression into Studio'}
+            description={
+              isFa
+                ? 'با ۱۶ حالت پخش و تحلیل لحظه‌ای انرژی و امتیازدهی کاملاً آفلاین، بهترین توالی را بسازید و در استودیو ویرایش کنید.'
+                : 'Shape your sequence with 16 playback grooves and offline energy scoring, then refine individual notes in Studio.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · استودیو' : 'NEXT · STUDIO'}
+            nextLabel={isFa ? 'ویرایش در استودیو' : 'Edit in Studio'}
+            nextSub={isFa ? 'پیانو رول و خروجی میدی' : 'Piano roll & MIDI export'}
+            nextIcon={<Sliders className="w-5 h-5" />}
+            onNext={() => setActiveTab('midi')}
+            secondaryLabel={isFa ? 'ذخیره در کتابخانه من' : 'Save to My Library'}
+            onSecondary={() => setActiveTab('library')}
+          />
+        )}
+        {activeTab === 'library' && (
+          <PageFooterBanner
+            kicker={isFa ? 'کتابخانه آکورد من · ۲۰۰+ قطعه محبوب' : 'MY CHORD LIBRARY · 200+ HITS'}
+            heading={isFa ? 'ایده‌های شخصی و قطعات محبوب دنیا' : 'Your Personal Songs & World Hits'}
+            description={
+              isFa
+                ? 'آهنگ‌های ساخته‌شده خودتان را با سرعت، سووینگ و توضیحات ذخیره کنید یا از کتابخانه آفلاین ۲۰۰ آهنگ الهام بگیرید.'
+                : 'Store custom chord projects with BPM, swing, and notes, or audition progressions from the offline 200-hit database.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · پروگرشن' : 'NEXT · PROGRESSION'}
+            nextLabel={isFa ? 'بازگشت به پروگرشن' : 'Back to Progression'}
+            nextSub={isFa ? 'ساخت و تحلیل توالی' : 'Build & analyze'}
+            nextIcon={<Layers className="w-5 h-5" />}
+            onNext={() => setActiveTab('progression')}
+          />
+        )}
+        {activeTab === 'live' && (
+          <PageFooterBanner
+            kicker={isFa ? 'نوازندگی زنده · میدی و صفحه‌کلید' : 'LIVE PLAY · MIDI & KEYBOARD'}
+            heading={isFa ? 'هرچه می‌نوازید، آکوردش را ببینید' : 'Play Anything, See Every Chord'}
+            description={
+              isFa
+                ? 'کنترلر میدی یا صفحه‌کلید لپ‌تاپ را بنوازید؛ نام آکورد، نوت بیس و نوت ریشه همان لحظه شناسایی و روی کلاویه‌ها روشن می‌شوند.'
+                : 'Play via MIDI controller or laptop keyboard to detect exact chords, inversions, and slash bass in real time.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · چرخه میکس' : 'NEXT · CAMELOT WHEEL'}
+            nextLabel={isFa ? 'رفتن به چرخه میکس' : 'Open Camelot Wheel'}
+            nextSub={isFa ? 'چرخه میکس هارمونیک' : 'Harmonic transitions'}
+            nextIcon={<Disc3 className="w-5 h-5" />}
+            onNext={() => setActiveTab('camelot')}
+            secondaryLabel={isFa ? 'رفتن به تئوری' : 'Chord Library'}
+            onSecondary={() => setActiveTab('theory')}
+          />
+        )}
+        {activeTab === 'midi' && (
+          <PageFooterBanner
+            kicker={isFa ? 'استودیو · پیانو رول و ضبط' : 'STUDIO · PIANO ROLL & RECORD'}
+            heading={isFa ? 'ویرایش دقیق و ضبط بی‌محدودیت' : 'Precision Editing & Unlimited Recording'}
+            description={
+              isFa
+                ? 'با پخش‌کننده مستقل، خط پخش زنده، کوانتایز چنددقته و ضبط نامحدود از صفحه‌کلید لپ‌تاپ و کنترلر، ایده را نهایی کنید.'
+                : 'Use the dedicated transport, moving playhead, multi-resolution quantize, and unlimited live MIDI recording.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · آنالیز صوتی' : 'NEXT · AUDIO ANALYSIS'}
+            nextLabel={isFa ? 'رفتن به آنالیز فایل' : 'Analyze Audio File'}
+            nextSub={isFa ? 'تشخیص کلید، سرعت و آکورد' : 'Key, BPM & chord scan'}
+            nextIcon={<AudioWaveform className="w-5 h-5" />}
+            onNext={() => setActiveTab('analyze')}
+          />
+        )}
+        {activeTab === 'analyze' && (
+          <PageFooterBanner
+            kicker={isFa ? 'آنالیز صوتی · آفلاین و آنلاین' : 'AUDIO ANALYSIS · OFFLINE & AI'}
+            heading={isFa ? 'فایل‌های صوتی را تحلیل و برچسب‌گذاری کنید' : 'Analyze & Tag Every Audio Track'}
+            description={
+              isFa
+                ? 'گام، سرعت، انرژی و توالی آکورد فایل‌های تا ۹ دقیقه را به‌صورت آفلاین یا آنلاین بسنجید و نتیجه را مستقیم درون توضیحات فایل ذخیره کنید.'
+                : 'Detect key, Camelot code, BPM, energy, and chords for files up to 9 minutes and embed the report into file metadata.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · پروگرشن' : 'NEXT · PROGRESSION'}
+            nextLabel={isFa ? 'رفتن به پروگرشن' : 'Open Progression'}
+            nextSub={isFa ? 'ویرایش آکوردهای استخراج‌شده' : 'Edit extracted chords'}
+            nextIcon={<Layers className="w-5 h-5" />}
+            onNext={() => setActiveTab('progression')}
+            secondaryLabel={isFa ? 'مرور آموزش' : 'Academy'}
+            onSecondary={() => setActiveTab('tutorial')}
+          />
+        )}
+        {activeTab === 'tutorial' && (
+          <PageFooterBanner
+            kicker={isFa ? 'آموزشگاه تئوری موسیقی · آفلاین' : 'MUSIC THEORY ACADEMY · OFFLINE'}
+            heading={isFa ? 'برگردید و آکورد تازه‌ای بسازید' : 'Ready to Craft Your Next Chord?'}
+            description={
+              isFa
+                ? 'هر چه آموختید را همین حالا روی کیبورد تعاملی، پروگرشن ۶۵۰+ الگویی و استودیو پیانو رول امتحان کنید.'
+                : 'Apply every lesson right away inside the Chord Library, 650+ Progression Studio, and Piano Roll.'
+            }
+            nextEyebrow={isFa ? 'مرحله بعد · کتابخانه آکورد' : 'NEXT · CHORD LIBRARY'}
+            nextLabel={isFa ? 'برگشت به تئوری و آکورد' : 'Back to Theory'}
+            nextSub={isFa ? 'شروع آهنگسازی' : 'Start composing'}
+            nextIcon={<BookOpen className="w-5 h-5" />}
+            onNext={() => setActiveTab('theory')}
           />
         )}
 
         {/* Persistent Playable Instrument Stage */}
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold text-slate-400">
-              Interactive Instrument Stage
-            </h2>
-            <div className="flex items-center gap-1 bg-black/45 p-0.5 rounded-lg border border-white/10">
+            <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-400">{t.instrumentStage}</h2>
+            <div className="flex items-center gap-1 bg-white dark:bg-black/45 p-0.5 rounded-xl border border-slate-300 dark:border-white/12 shadow-sm">
               {(
                 [
-                  { id: 'piano', label: 'Piano' },
-                  { id: 'guitar', label: 'Guitar' },
-                  { id: 'split', label: 'Piano + Guitar' },
+                  { id: 'piano', label: t.piano },
+                  { id: 'guitar', label: t.guitar },
+                  { id: 'split', label: t.pianoAndGuitar },
                 ] as const
               ).map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => setInstrumentDockMode(m.id)}
-                  className={`px-2.5 py-1 text-xs rounded-md transition-all ${
+                  className={`px-2.5 py-1 text-xs rounded-lg transition-all ${
                     instrumentDockMode === m.id
-                      ? 'bg-[#22FF88]/20 text-[#22FF88] font-medium shadow-[0_0_10px_rgba(34,255,136,0.18)]'
+                      ? 'bg-[#38BDF8]/22 text-[#38BDF8] font-medium neon-glow-subtle'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -902,12 +2001,24 @@ export default function App() {
               <PianoKeyboard
                 degrees={resolvedDegrees}
                 activeChordNotes={activeChord.notes}
-                activeChordLabel={activeChord.label}
+                activeChordLabel={
+                  liveDetection.primary ? liveDetection.primary.symbol : activeChord.label
+                }
                 activeInversion={activeChord.inversion}
                 activeBassQuarterStep={activeChord.bassQuarterStep}
                 activeOctave={activeChord.octave}
                 instrument={instrument}
                 showMicrotonalKeys={showAllMicroKeys}
+                scaleId={scaleId}
+                rootQuarterStep={rootQuarterStep}
+                scaleLockEnabled={scaleLockEnabled}
+                liveMidiNotes={liveMidiNotes}
+                liveBassMidi={liveDetection.bassMidi}
+                liveRootPc12={liveDetection.rootPitchClass12}
+                abletonKeyboardEnabled={abletonKeyboardEnabled}
+                abletonBaseOctave={abletonBaseOctave}
+                sustainPedalOn={sustainOn}
+                onToggleAbletonKeyboard={() => setAbletonKeyboardEnabled((s) => !s)}
                 onToggleMicrotonalKeys={() => setShowAllMicroKeys((s) => !s)}
                 onChangeInversion={(inv) =>
                   setChordSelection((prev) => ({ ...prev, inversion: inv }))
@@ -918,6 +2029,10 @@ export default function App() {
                 onChangeOctave={(oct) =>
                   setChordSelection((prev) => ({ ...prev, octave: oct }))
                 }
+                onChangeScaleId={(nextId) => setScaleId(nextId)}
+                onToggleScaleLock={() => setScaleLockEnabled((s) => !s)}
+                onToggleSustainPedal={toggleSustainPedal}
+                onPlayLiveKey={handlePlayPianoStageKey}
               />
 
               <MiniProgressionBar
@@ -959,6 +2074,17 @@ export default function App() {
           )}
         </section>
       </main>
+
+      {/* Small Non-Blocking Corner Backup Reminder (Mandatory after 2h) */}
+      <BackupReminderToast
+        mode={backupReminderMode}
+        onBackupNow={() => {
+          setBackupReminderMode('none');
+          setIsSettingsOpen(true);
+        }}
+        onDismiss={() => setBackupReminderMode('none')}
+      />
     </div>
+    </PreviewInstrumentProvider>
   );
 }

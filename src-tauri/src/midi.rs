@@ -17,7 +17,7 @@ pub struct MidiPortInfo {
 
 #[tauri::command]
 pub fn list_midi_outputs() -> Result<Vec<MidiPortInfo>, String> {
-    let midi_out = MidiOutput::new("Nava Studio MIDI Enum").map_err(|e| e.to_string())?;
+    let midi_out = MidiOutput::new("Chordi MIDI Enum").map_err(|e| e.to_string())?;
     let ports = midi_out.ports();
     let mut result = Vec::with_capacity(ports.len());
     for (index, port) in ports.iter().enumerate() {
@@ -34,7 +34,7 @@ pub fn connect_midi_output(
     port_index: usize,
     state: State<'_, Mutex<MidiState>>,
 ) -> Result<String, String> {
-    let midi_out = MidiOutput::new("Nava Studio MIDI Out").map_err(|e| e.to_string())?;
+    let midi_out = MidiOutput::new("Chordi MIDI Out").map_err(|e| e.to_string())?;
     let ports = midi_out.ports();
     let port = ports
         .get(port_index)
@@ -43,7 +43,7 @@ pub fn connect_midi_output(
         .port_name(port)
         .unwrap_or_else(|_| format!("MIDI Port {}", port_index));
     let conn = midi_out
-        .connect(port, "nava-studio-out")
+        .connect(port, "chordi-out")
         .map_err(|e| e.to_string())?;
 
     let mut guard = state.lock().map_err(|e| e.to_string())?;

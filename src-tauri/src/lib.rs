@@ -23,5 +23,5 @@ pub fn run() {
             project_store::get_runtime_platform
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Nava Studio Tauri application");
+        .expect("error while running Chordi Tauri application");
 }

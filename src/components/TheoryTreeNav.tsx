@@ -2,20 +2,32 @@ import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight, Search, X } from 'lucide-react';
 import { ALL_SCALES } from '../theory/scales.ts';
-import { ALL_CHORD_DEFINITIONS } from '../theory/chords.ts';
+import { ALL_CHORD_DEFINITIONS, buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
 import { ALL_GENRES, ALL_MOODS } from '../midi/progressionEngine.ts';
+import { CompactChordKeyboard } from './CompactChordKeyboard.tsx';
+import {
+  CHORD_GROUP_LABELS,
+  SCALE_GROUP_LABELS,
+  useLanguage,
+} from '../i18n/translations.tsx';
 import type {
   ChordCategoryGroup,
+  ChordInversion,
   ChordQuality,
   GenreTag,
   MoodTag,
   ScaleTreeGroup,
+  TuningSystem,
 } from '../theory/types.ts';
 
 interface TheoryTreeNavProps {
   isOpen: boolean;
   activeScaleId: string | null;
   activeChordQuality: ChordQuality;
+  activeRootQuarterStep?: number;
+  activeInversion?: ChordInversion;
+  activeOctave?: number;
+  tuning?: TuningSystem;
   selectedMood: MoodTag | 'All';
   selectedGenre: GenreTag | 'All';
   onClose: () => void;
@@ -26,30 +38,34 @@ interface TheoryTreeNavProps {
   onSelectGenre: (genre: GenreTag) => void;
 }
 
-const SCALE_GROUPS: Array<{ id: ScaleTreeGroup; label: string }> = [
-  { id: 'major', label: 'Major' },
-  { id: 'minor', label: 'Minor (Nat / Harm / Mel)' },
-  { id: 'pentatonic-blues', label: 'Pentatonic & Blues' },
-  { id: 'church-modes', label: 'Church Modes' },
-  { id: 'harmonic-melodic-modes', label: 'Harmonic & Melodic Modes' },
-  { id: 'jazz-symmetric', label: 'Jazz, Bebop & Symmetric' },
-  { id: 'iranian', label: 'Iranian Dastgahs & Avazes' },
-  { id: 'arabic', label: 'Arabic Maqamat' },
-  { id: 'world', label: 'World & Exotic' },
+const SCALE_GROUP_ORDER: ScaleTreeGroup[] = [
+  'major',
+  'minor',
+  'pentatonic-blues',
+  'church-modes',
+  'harmonic-melodic-modes',
+  'jazz-symmetric',
+  'iranian',
+  'arabic',
+  'world',
 ];
 
-const CHORD_GROUPS: Array<{ id: ChordCategoryGroup; label: string }> = [
-  { id: 'triads', label: 'Triads & Open' },
-  { id: 'seventh', label: '7th Chords' },
-  { id: 'ninth-extended', label: '9th & Extended' },
-  { id: 'altered', label: 'Altered & Jazz' },
-  { id: 'persian-microtonal', label: 'Persian & Microtonal' },
+const CHORD_GROUP_ORDER: ChordCategoryGroup[] = [
+  'triads',
+  'seventh',
+  'ninth-extended',
+  'altered',
+  'persian-microtonal',
 ];
 
 export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
   isOpen,
   activeScaleId,
   activeChordQuality,
+  activeRootQuarterStep = 0,
+  activeInversion = 0,
+  activeOctave = 4,
+  tuning = '24tet-vaziri',
   selectedMood,
   selectedGenre,
   onClose,
@@ -59,6 +75,7 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
   onSelectMood,
   onSelectGenre,
 }) => {
+  const { lang, isRtl, t, moodLabel, genreLabel } = useLanguage();
   const [search, setSearch] = useState<string>('');
   const [expandedTop, setExpandedTop] = useState<Record<string, boolean>>({
     scales: true,
@@ -121,41 +138,41 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
+            transition={{ duration: 0.09 }}
             onClick={onClose}
-            className="fixed inset-0 top-14 bg-black/55 backdrop-blur-[3px] z-40"
+            className="fixed inset-0 top-14 bg-slate-900/35 dark:bg-black/55 backdrop-blur-[2px] z-[65]"
             aria-hidden="true"
           />
 
           {/* Sliding Liquid Glass Tree Drawer */}
           <motion.aside
-            initial={{ x: -330, opacity: 0.5 }}
+            initial={{ x: isRtl ? 320 : -320, opacity: 0.7 }}
             animate={{ x: 0, opacity: 1 }}
-            exit={{ x: -330, opacity: 0.5 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="fixed left-3 top-[68px] bottom-3 w-[310px] z-50 liquid-glass rounded-2xl flex flex-col overflow-hidden"
-            aria-label="Music Theory Library Drawer"
+            exit={{ x: isRtl ? 320 : -320, opacity: 0.7 }}
+            transition={{ duration: 0.11, ease: [0.22, 1, 0.36, 1] }}
+            className={`fixed ${isRtl ? 'right-3' : 'left-3'} top-[68px] bottom-3 w-[310px] z-[70] bg-white/97 dark:bg-[#0B1120]/96 border border-slate-200 dark:border-white/15 shadow-2xl rounded-2xl flex flex-col overflow-hidden backdrop-blur-xl`}
+            aria-label={t.treeTitle}
           >
             {/* Drawer Header */}
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-slate-100 tracking-tight">
-                Theory &amp; Mood Library
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+                {t.treeTitle}
               </span>
               <div className="flex items-center gap-1.5">
                 {activeScaleId && (
                   <button
                     type="button"
                     onClick={onClearScale}
-                    className="px-2 py-1 text-[11px] rounded-md bg-white/5 hover:bg-white/10 text-slate-300 transition-colors"
+                    className="px-2 py-1 text-[11px] rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-white/6 dark:hover:bg-white/12 text-slate-700 dark:text-slate-300 transition-colors duration-100"
                   >
-                    Clear Scale
+                    {t.clearScale}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={onClose}
-                  className="p-1.5 rounded-lg bg-white/5 hover:bg-white/12 text-slate-300 hover:text-white transition-colors"
-                  aria-label="Close library drawer"
+                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/6 dark:hover:bg-white/12 text-slate-700 dark:text-slate-300 transition-colors duration-100"
+                  aria-label={lang === 'fa' ? 'بستن' : 'Close'}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -163,22 +180,22 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
             </div>
 
             {/* Search Input */}
-            <div className="p-3 border-b border-white/10">
+            <div className="p-3 border-b border-slate-200 dark:border-white/10">
               <div className="relative flex items-center">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 pointer-events-none" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search scales, chords, moods..."
-                  className="w-full bg-black/45 border border-white/12 focus:border-[#22FF88]/70 rounded-lg pl-8 pr-8 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none transition-colors"
+                  placeholder={t.searchLibraryPlaceholder}
+                  className="w-full bg-slate-50 dark:bg-black/45 border border-slate-300 dark:border-white/12 focus:border-[#0284C7] dark:focus:border-[#38BDF8] rounded-lg ps-8 pe-8 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none transition-colors duration-100"
                 />
                 {search && (
                   <button
                     type="button"
                     onClick={() => setSearch('')}
-                    className="absolute right-2.5 text-slate-400 hover:text-slate-100"
-                    aria-label="Clear search"
+                    className="absolute end-2.5 text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                    aria-label={lang === 'fa' ? 'پاک کردن جستجو' : 'Clear search'}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -193,12 +210,12 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleTop('scales')}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-white/6 text-slate-100 font-semibold transition-colors"
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/6 text-slate-900 dark:text-slate-100 font-semibold transition-colors duration-100"
                 >
-                  <span>Music Theory · Scales</span>
+                  <span>{t.treeScales}</span>
                   <ChevronRight
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                      expandedTop.scales || isSearching ? 'rotate-90 text-[#22FF88]' : ''
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-100 ${
+                      expandedTop.scales || isSearching ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
@@ -209,28 +226,29 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.16, ease: 'easeOut' }}
-                      className="overflow-hidden pl-2 space-y-0.5"
+                      transition={{ duration: 0.08, ease: 'easeOut' }}
+                      className="overflow-hidden ps-2 space-y-0.5"
                     >
-                      {SCALE_GROUPS.map((grp) => {
-                        const items = matchedScales.filter((s) => s.treeGroup === grp.id);
+                      {SCALE_GROUP_ORDER.map((groupId) => {
+                        const groupLabel = SCALE_GROUP_LABELS[lang][groupId];
+                        const items = matchedScales.filter((s) => s.treeGroup === groupId);
                         if (items.length === 0) return null;
-                        const subKey = `scale-${grp.id}`;
+                        const subKey = `scale-${groupId}`;
                         const isOpen = Boolean(expandedSub[subKey]) || isSearching;
 
                         return (
-                          <div key={grp.id}>
+                          <div key={groupId}>
                             <button
                               type="button"
                               onClick={() => toggleSub(subKey)}
-                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-white/6 text-slate-300 font-medium transition-colors"
+                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-white/6 text-slate-700 dark:text-slate-300 font-medium transition-colors duration-100"
                             >
-                              <span className="truncate">{grp.label}</span>
+                              <span className="truncate">{groupLabel}</span>
                               <span className="flex items-center gap-1.5 shrink-0">
                                 <span className="font-mono text-[10px] text-slate-500">{items.length}</span>
                                 <ChevronRight
-                                  className={`w-3 h-3 text-slate-500 transition-transform duration-150 ${
-                                    isOpen ? 'rotate-90 text-[#22FF88]' : ''
+                                  className={`w-3 h-3 text-slate-500 transition-transform duration-100 ${
+                                    isOpen ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
                                   }`}
                                 />
                               </span>
@@ -242,8 +260,8 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                   initial={{ height: 0, opacity: 0 }}
                                   animate={{ height: 'auto', opacity: 1 }}
                                   exit={{ height: 0, opacity: 0 }}
-                                  transition={{ duration: 0.14 }}
-                                  className="overflow-hidden pl-2.5 border-l border-white/10 ml-2.5 space-y-0.5 py-0.5"
+                                  transition={{ duration: 0.08 }}
+                                  className="overflow-hidden ps-2.5 border-s border-slate-200 dark:border-white/10 ms-2.5 space-y-0.5 py-0.5"
                                 >
                                   {items.map((sc) => {
                                     const active = sc.id === activeScaleId;
@@ -255,13 +273,13 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                           onSelectScale(sc.id);
                                           onClose();
                                         }}
-                                        className={`w-full text-left px-2.5 py-1.5 rounded-md transition-all truncate ${
+                                        className={`w-full text-start px-2.5 py-1.5 rounded-md transition-all duration-100 truncate ${
                                           active
-                                            ? 'bg-[#22FF88]/18 text-[#22FF88] font-medium shadow-[0_0_12px_rgba(34,255,136,0.18)]'
-                                            : 'text-slate-400 hover:text-white hover:bg-white/6'
+                                            ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
                                         }`}
                                       >
-                                        {sc.name}
+                                        {lang === 'fa' ? sc.persianName : sc.name}
                                       </button>
                                     );
                                   })}
@@ -281,12 +299,12 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleTop('chords')}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-white/6 text-slate-100 font-semibold transition-colors"
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/6 text-slate-900 dark:text-slate-100 font-semibold transition-colors duration-100"
                 >
-                  <span>Chords</span>
+                  <span>{t.treeChords}</span>
                   <ChevronRight
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                      expandedTop.chords || isSearching ? 'rotate-90 text-[#22FF88]' : ''
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-100 ${
+                      expandedTop.chords || isSearching ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
@@ -297,28 +315,29 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.16, ease: 'easeOut' }}
-                      className="overflow-hidden pl-2 space-y-0.5"
+                      transition={{ duration: 0.08, ease: 'easeOut' }}
+                      className="overflow-hidden ps-2 space-y-0.5"
                     >
-                      {CHORD_GROUPS.map((grp) => {
-                        const items = matchedChords.filter((c) => c.category === grp.id);
+                      {CHORD_GROUP_ORDER.map((groupId) => {
+                        const groupLabel = CHORD_GROUP_LABELS[lang][groupId];
+                        const items = matchedChords.filter((c) => c.category === groupId);
                         if (items.length === 0) return null;
-                        const subKey = `chord-${grp.id}`;
+                        const subKey = `chord-${groupId}`;
                         const isOpen = Boolean(expandedSub[subKey]) || isSearching;
 
                         return (
-                          <div key={grp.id}>
+                          <div key={groupId}>
                             <button
                               type="button"
                               onClick={() => toggleSub(subKey)}
-                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-white/6 text-slate-300 font-medium transition-colors"
+                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-white/6 text-slate-700 dark:text-slate-300 font-medium transition-colors duration-100"
                             >
-                              <span className="truncate">{grp.label}</span>
+                              <span className="truncate">{groupLabel}</span>
                               <span className="flex items-center gap-1.5 shrink-0">
                                 <span className="font-mono text-[10px] text-slate-500">{items.length}</span>
                                 <ChevronRight
-                                  className={`w-3 h-3 text-slate-500 transition-transform duration-150 ${
-                                    isOpen ? 'rotate-90 text-[#22FF88]' : ''
+                                  className={`w-3 h-3 text-slate-500 transition-transform duration-100 ${
+                                    isOpen ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
                                   }`}
                                 />
                               </span>
@@ -330,11 +349,24 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                   initial={{ height: 0, opacity: 0 }}
                                   animate={{ height: 'auto', opacity: 1 }}
                                   exit={{ height: 0, opacity: 0 }}
-                                  transition={{ duration: 0.14 }}
-                                  className="overflow-hidden pl-2.5 border-l border-white/10 ml-2.5 space-y-0.5 py-0.5"
+                                  transition={{ duration: 0.08 }}
+                                  className="overflow-hidden ps-2.5 border-s border-slate-200 dark:border-white/10 ms-2.5 space-y-0.5 py-0.5"
                                 >
                                   {items.map((ch) => {
                                     const active = ch.quality === activeChordQuality;
+                                    const previewInv = active ? activeInversion : 0;
+                                    const previewNotes = buildChordVoicing(
+                                      activeRootQuarterStep,
+                                      ch.quality,
+                                      tuning,
+                                      activeOctave,
+                                      previewInv
+                                    );
+                                    const chordSymbol = formatChordSymbol(
+                                      activeRootQuarterStep,
+                                      ch.quality,
+                                      tuning
+                                    );
                                     return (
                                       <button
                                         key={ch.quality}
@@ -343,16 +375,21 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                           onSelectChordQuality(ch.quality);
                                           onClose();
                                         }}
-                                        className={`w-full text-left px-2.5 py-1.5 rounded-md flex items-center justify-between gap-2 transition-all ${
+                                        className={`w-full text-start px-2.5 py-2 rounded-md flex flex-col gap-1.5 transition-all duration-100 ${
                                           active
-                                            ? 'bg-[#22FF88]/18 text-[#22FF88] font-medium'
-                                            : 'text-slate-400 hover:text-white hover:bg-white/6'
+                                            ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold border border-[#0284C7]/35 dark:border-[#38BDF8]/40'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6 border border-transparent'
                                         }`}
                                       >
-                                        <span className="truncate">{ch.name}</span>
-                                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
-                                          {ch.symbolSuffix || 'maj'}
-                                        </span>
+                                        <div className="w-full flex items-center justify-between gap-2">
+                                          <span className="truncate">
+                                            {lang === 'fa' ? ch.persianName : ch.name}
+                                          </span>
+                                          <span className="font-mono text-[10px] text-slate-700 dark:text-slate-300 shrink-0" dir="ltr">
+                                            {chordSymbol}
+                                          </span>
+                                        </div>
+                                        <CompactChordKeyboard notes={previewNotes} size="inline" />
                                       </button>
                                     );
                                   })}
@@ -372,12 +409,12 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleTop('mood')}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-white/6 text-slate-100 font-semibold transition-colors"
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/6 text-slate-900 dark:text-slate-100 font-semibold transition-colors duration-100"
                 >
-                  <span>Mood</span>
+                  <span>{t.treeMood}</span>
                   <ChevronRight
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                      expandedTop.mood || isSearching ? 'rotate-90 text-[#22FF88]' : ''
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-100 ${
+                      expandedTop.mood || isSearching ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
@@ -388,8 +425,8 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.16, ease: 'easeOut' }}
-                      className="overflow-hidden pl-3 border-l border-white/10 ml-3 space-y-0.5 py-0.5"
+                      transition={{ duration: 0.08, ease: 'easeOut' }}
+                      className="overflow-hidden ps-3 border-s border-slate-200 dark:border-white/10 ms-3 space-y-0.5 py-0.5"
                     >
                       {matchedMoods.map((m) => (
                         <button
@@ -399,13 +436,13 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                             onSelectMood(m);
                             onClose();
                           }}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-md transition-colors ${
+                          className={`w-full text-start px-2.5 py-1.5 rounded-md transition-colors duration-100 ${
                             selectedMood === m
-                              ? 'bg-[#22FF88]/18 text-[#22FF88] font-medium'
-                              : 'text-slate-400 hover:text-white hover:bg-white/6'
+                              ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
                           }`}
                         >
-                          {m}
+                          {moodLabel(m)}
                         </button>
                       ))}
                     </motion.div>
@@ -418,12 +455,12 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleTop('genre')}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-white/6 text-slate-100 font-semibold transition-colors"
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/6 text-slate-900 dark:text-slate-100 font-semibold transition-colors duration-100"
                 >
-                  <span>Genre</span>
+                  <span>{t.treeGenre}</span>
                   <ChevronRight
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                      expandedTop.genre || isSearching ? 'rotate-90 text-[#22FF88]' : ''
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-100 ${
+                      expandedTop.genre || isSearching ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
@@ -434,8 +471,8 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.16, ease: 'easeOut' }}
-                      className="overflow-hidden pl-3 border-l border-white/10 ml-3 space-y-0.5 py-0.5"
+                      transition={{ duration: 0.08, ease: 'easeOut' }}
+                      className="overflow-hidden ps-3 border-s border-slate-200 dark:border-white/10 ms-3 space-y-0.5 py-0.5"
                     >
                       {matchedGenres.map((g) => (
                         <button
@@ -445,13 +482,13 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                             onSelectGenre(g);
                             onClose();
                           }}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-md transition-colors ${
+                          className={`w-full text-start px-2.5 py-1.5 rounded-md transition-colors duration-100 ${
                             selectedGenre === g
-                              ? 'bg-[#22FF88]/18 text-[#22FF88] font-medium'
-                              : 'text-slate-400 hover:text-white hover:bg-white/6'
+                              ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
                           }`}
                         >
-                          {g}
+                          {genreLabel(g)}
                         </button>
                       ))}
                     </motion.div>

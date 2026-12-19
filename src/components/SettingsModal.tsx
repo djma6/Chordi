@@ -1,0 +1,709 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Database,
+  Download,
+  FolderOpen,
+  HardDrive,
+  Languages,
+  Moon,
+  Music,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Sliders,
+  Sun,
+  Usb,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { audioEngine } from '../audio/audioEngine.ts';
+import {
+  connectMidiInput,
+  disconnectMidiInput,
+  listAudioOutputDevices,
+  listMidiInputs,
+  type AudioOutputDevice,
+  type MidiInputPort,
+  type RuntimeEnvironment,
+} from '../platform/desktopBridge.ts';
+import type { ChordDbState } from '../data/famousSongsDb.ts';
+import { getApproximateDbBytes, getMergedSongDatabase } from '../data/famousSongsDb.ts';
+import type { AudioDriverMode, AudioSettings, InstrumentType, PianoVoiceMode } from '../theory/types.ts';
+import { buildChordVoicing } from '../theory/chords.ts';
+import { useLanguage } from '../i18n/translations.tsx';
+
+interface SettingsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  audioSettings: AudioSettings;
+  onUpdateAudioSettings: (patch: Partial<AudioSettings>) => void;
+  connectedMidiInputName: string | null;
+  onMidiInputConnected: (name: string | null, id: string) => void;
+  runtimeEnv: RuntimeEnvironment;
+  lastBackupAt: string | null;
+  backupPathHint: string;
+  onChangeBackupPathHint: (path: string) => void;
+  onSaveProject: () => void;
+  onLoadProjectFile: (file: File) => void;
+  onTriggerBackup: (pathHint: string) => Promise<void>;
+  onRestoreBackupFile: (file: File) => void;
+  onResetDefaults: () => void;
+  chordDbState: ChordDbState;
+  onUpdateChordDb: () => Promise<void>;
+  theme: 'dark' | 'light';
+  onChangeTheme: (theme: 'dark' | 'light') => void;
+  instrument: InstrumentType;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  isOpen,
+  onClose,
+  audioSettings,
+  onUpdateAudioSettings,
+  connectedMidiInputName,
+  onMidiInputConnected,
+  runtimeEnv,
+  lastBackupAt,
+  backupPathHint,
+  onChangeBackupPathHint,
+  onSaveProject,
+  onLoadProjectFile,
+  onTriggerBackup,
+  onRestoreBackupFile,
+  onResetDefaults,
+  chordDbState,
+  onUpdateChordDb,
+  theme,
+  onChangeTheme,
+  instrument,
+}) => {
+  const { lang, setLang } = useLanguage();
+  const isFa = lang === 'fa';
+  const [midiInputs, setMidiInputs] = useState<MidiInputPort[]>([]);
+  const [midiMsg, setMidiMsg] = useState<string | null>(null);
+  const [audioOutputs, setAudioOutputs] = useState<AudioOutputDevice[]>([]);
+  const [latencyInfo, setLatencyInfo] = useState(() => audioEngine.getLatencyInfo());
+  const [isUpdatingDb, setIsUpdatingDb] = useState(false);
+  const [showBackupPathPrompt, setShowBackupPathPrompt] = useState(false);
+  const [pathDraft, setPathDraft] = useState(backupPathHint || 'Documents/Chordi Backups');
+
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const projectInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setPathDraft(backupPathHint || 'Documents/Chordi Backups');
+    setLatencyInfo(audioEngine.getLatencyInfo());
+    void listAudioOutputDevices().then(setAudioOutputs);
+    void listMidiInputs().then(setMidiInputs);
+  }, [isOpen, backupPathHint]);
+
+  const totalSongs = getMergedSongDatabase(chordDbState).length;
+  const dbSizeKb = (getApproximateDbBytes(chordDbState) / 1024).toFixed(1);
+
+  const handleScanMidi = async () => {
+    const ports = await listMidiInputs();
+    setMidiInputs(ports);
+    setMidiMsg(
+      ports.length > 0
+        ? isFa
+          ? `${ports.length} میدی کنترلر شناسایی شد.`
+          : `Detected ${ports.length} MIDI controller(s).`
+        : isFa
+        ? 'هیچ میدی کنترلری متصل نیست. کابل اتصال را بررسی کنید یا دوباره اسکن نمایید.'
+        : 'No MIDI controllers detected. Check USB connection and scan again.'
+    );
+  };
+
+  const handleConnectMidi = async (port: MidiInputPort) => {
+    try {
+      const name = await connectMidiInput(port);
+      onMidiInputConnected(name, port.id);
+      setMidiMsg(isFa ? `متصل به ${name}` : `Connected to ${name}`);
+    } catch (err) {
+      setMidiMsg(isFa ? `خطا در اتصال: ${String(err)}` : `Failed: ${String(err)}`);
+    }
+  };
+
+  const handleDisconnectMidi = async () => {
+    await disconnectMidiInput();
+    onMidiInputConnected(null, '');
+    setMidiMsg(isFa ? 'اتصال میدی کنترلر قطع شد.' : 'Disconnected MIDI controller.');
+  };
+
+  const handleChangeLatency = async (patch: Partial<AudioSettings>) => {
+    const next = { ...audioSettings, ...patch };
+    onUpdateAudioSettings(patch);
+    await audioEngine.configureLatencyProfile(next.driverMode, next.bufferSize, next.sampleRate);
+    if (patch.outputDeviceId) {
+      await audioEngine.setAudioOutputDevice(patch.outputDeviceId);
+    }
+    setLatencyInfo(audioEngine.getLatencyInfo());
+  };
+
+  const handleConfirmBackup = async () => {
+    const cleaned = pathDraft.trim() || 'Documents/Chordi Backups';
+    onChangeBackupPathHint(cleaned);
+    setShowBackupPathPrompt(false);
+    await onTriggerBackup(cleaned);
+  };
+
+  const handleUpdateDb = async () => {
+    setIsUpdatingDb(true);
+    try {
+      await onUpdateChordDb();
+    } finally {
+      setIsUpdatingDb(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.08 }}
+            onClick={onClose}
+            className="fixed inset-0 bg-slate-900/40 dark:bg-black/70 backdrop-blur-sm z-[80]"
+          />
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isFa ? 'تنظیمات کوردی' : 'Chordi Settings'}
+            initial={{ opacity: 0, scale: 0.98, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: 8 }}
+            transition={{ duration: 0.09, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-[880px] md:max-h-[88vh] overflow-y-auto z-[90] bg-white/97 dark:bg-[#0B1120]/96 border border-slate-200 dark:border-white/15 shadow-2xl rounded-3xl p-6 backdrop-blur-xl"
+          >
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-white/12">
+              <div className="flex items-center gap-2.5">
+                <Sliders className="w-5 h-5 text-[#0284C7] dark:text-[#38BDF8]" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    {isFa ? 'تنظیمات استودیو کوردی' : 'Chordi Studio Settings'}
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {isFa
+                      ? 'زبان، ذخیره و بارگذاری پروژه، کنترلر میدی، کارت صدا، پشتیبان‌گیری و بانک آهنگ‌ها'
+                      : 'Language, Project Save/Load, MIDI controller, Audio Interface & ASIO, Backup, Song DB'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="glass-btn p-2 rounded-xl text-slate-700 dark:text-slate-300"
+                aria-label={isFa ? 'بستن' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              {/* 1. Language & Project Files */}
+              <section className="liquid-glass-subtle rounded-2xl p-4 flex flex-col gap-3 md:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <Languages className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {isFa ? 'زبان رابط کاربری' : 'Interface Language'}
+                    </span>
+                    <div className="flex items-center gap-1 bg-white dark:bg-black/45 p-0.5 rounded-xl border border-slate-300 dark:border-white/12">
+                      <button
+                        type="button"
+                        onClick={() => setLang('fa')}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium transition-all duration-100 ${
+                          lang === 'fa'
+                            ? 'bg-[#38BDF8]/20 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        فارسی
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLang('en')}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium transition-all duration-100 ${
+                          lang === 'en'
+                            ? 'bg-[#38BDF8]/20 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        English
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Theme Switch (Light / Dark) — strictly inside Settings */}
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {isFa ? 'پوسته' : 'Theme'}
+                    </span>
+                    <div className="flex items-center gap-1 bg-white dark:bg-black/45 p-0.5 rounded-xl border border-slate-300 dark:border-white/12">
+                      <button
+                        type="button"
+                        onClick={() => onChangeTheme('dark')}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium transition-all duration-100 inline-flex items-center gap-1.5 ${
+                          theme === 'dark'
+                            ? 'bg-gradient-to-r from-[#38BDF8]/25 to-[#EC4899]/25 text-white font-semibold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تاریک' : 'Dark'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeTheme('light')}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium transition-all duration-100 inline-flex items-center gap-1.5 ${
+                          theme === 'light'
+                            ? 'bg-gradient-to-r from-[#38BDF8]/22 to-[#EC4899]/22 text-slate-900 font-semibold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'روشن' : 'Light'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onSaveProject}
+                      className="glass-btn px-3 py-1.5 rounded-xl text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5 font-medium"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
+                      {isFa ? 'ذخیره پروژه' : 'Save Project'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => projectInputRef.current?.click()}
+                      className="glass-btn px-3 py-1.5 rounded-xl text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5 font-medium"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-[#DB2777] dark:text-[#EC4899]" />
+                      {isFa ? 'بازکردن پروژه' : 'Load Project'}
+                    </button>
+                    <input
+                      ref={projectInputRef}
+                      type="file"
+                      accept=".json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) onLoadProjectFile(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed pt-1 border-t border-slate-200 dark:border-white/10">
+                  {isFa
+                    ? 'تمام کتابخانه آکوردها، تحلیل انرژی و امتیازدهی توالی، آموزش تصویری و پیشنهاد آکوردها به‌صورت صددرصد آفلاین روی دستگاه اجرا می‌شوند و نیازی به اینترنت ندارند.'
+                    : 'All progression presets, energy analysis, 10-point scoring, theory lessons, and chord suggestions run 100% offline inside the app library.'}
+                </p>
+              </section>
+
+              {/* Piano Voice Selector — strictly visible in Piano mode ONLY (hidden in Guitar mode) */}
+              {instrument === 'piano' && (
+                <section className="liquid-glass-subtle rounded-2xl p-4 flex flex-col gap-3 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <Music className="w-4 h-4 text-[#0369A1] dark:text-[#38BDF8]" />
+                      {isFa ? 'نوع صدای پیانو' : 'Piano Sound Engine'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const voicing = buildChordVoicing(0, 'maj7', '12tet-approx', 4, 0);
+                        audioEngine.playChord(voicing, 'piano', 92, 1.8);
+                      }}
+                      className="glass-btn px-3 py-1 rounded-lg text-[11px] font-semibold text-[#0369A1] dark:text-[#38BDF8] inline-flex items-center gap-1.5"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      {isFa ? 'شنیدن نمونه' : 'Preview Sound'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'grand' as PianoVoiceMode,
+                          titleFa: 'پیانو آکوستیک',
+                          descFa: 'صدای واقعی و طبیعی گرند پیانو',
+                          titleEn: 'Acoustic Grand',
+                          descEn: 'Sampled natural grand piano',
+                        },
+                        {
+                          id: 'plucked' as PianoVoiceMode,
+                          titleFa: 'پیانو پلاکد',
+                          descFa: 'ضربه شفاف و کوتاه با حس زخمه‌ای',
+                          titleEn: 'Plucked Piano',
+                          descEn: 'Crisp plucked attack & fast decay',
+                        },
+                        {
+                          id: 'electric_warm' as PianoVoiceMode,
+                          titleFa: 'پیانو الکتریک گرم',
+                          descFa: 'صدای گرم و ارگان‌مانند با عمق ملایم',
+                          titleEn: 'Warm Electric Organ',
+                          descEn: 'Warm organ-piano drawbar tone',
+                        },
+                        {
+                          id: 'pad_infinite' as PianoVoiceMode,
+                          titleFa: 'سینت کشیده بی‌نهایت',
+                          descFa: 'ادامه‌دار و بی‌وقفه تا رها کردن کلید',
+                          titleEn: 'Infinite Synth Pad',
+                          descEn: 'Smooth infinite sustain until release',
+                        },
+                      ]
+                    ).map((opt) => {
+                      const active = (audioSettings.pianoVoice ?? 'grand') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            audioEngine.setPianoVoice(opt.id);
+                            onUpdateAudioSettings({ pianoVoice: opt.id });
+                          }}
+                          className={`text-start p-3 rounded-xl border transition-all duration-100 ${
+                            active
+                              ? 'bg-gradient-to-br from-[#0284C7]/18 to-[#EC4899]/16 border-[#0369A1] dark:border-[#38BDF8] shadow-sm'
+                              : 'bg-white dark:bg-black/40 border-slate-200 dark:border-white/10 hover:border-[#0369A1]/50'
+                          }`}
+                        >
+                          <div className="font-bold text-slate-900 dark:text-slate-100 text-xs">
+                            {isFa ? opt.titleFa : opt.titleEn}
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-snug">
+                            {isFa ? opt.descFa : opt.descEn}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* 2. MIDI Controller */}
+              <section className="liquid-glass-subtle rounded-2xl p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Usb className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                    {isFa ? 'کنترلر میدی (ورودی زنده)' : 'MIDI Controller Input'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => void handleScanMidi()}
+                    className="glass-btn px-2.5 py-1 rounded-lg text-[11px] text-slate-800 dark:text-slate-200"
+                  >
+                    {isFa ? 'جستجوی دستگاه‌ها' : 'Scan Devices'}
+                  </button>
+                </div>
+
+                <p className="text-slate-600 dark:text-slate-400">
+                  {connectedMidiInputName
+                    ? isFa
+                      ? `دستگاه متصل: ${connectedMidiInputName}`
+                      : `Connected: ${connectedMidiInputName}`
+                    : isFa
+                    ? 'هیچ کنترلری فعال نیست. می‌توانید از صفحه‌کلید لپ‌تاپ هم استفاده کنید.'
+                    : 'No controller active. Laptop keyboard MIDI is always supported.'}
+                </p>
+
+                {midiMsg && <p className="text-[#DB2777] dark:text-[#EC4899]">{midiMsg}</p>}
+
+                <div className="space-y-1.5">
+                  {midiInputs.map((port) => {
+                    const active = connectedMidiInputName === port.name;
+                    return (
+                      <div
+                        key={port.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-black/45 border border-slate-200 dark:border-white/10"
+                      >
+                        <span className="truncate text-slate-800 dark:text-slate-200">{port.name}</span>
+                        {active ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDisconnectMidi()}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 shrink-0"
+                          >
+                            {isFa ? 'قطع اتصال' : 'Disconnect'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleConnectMidi(port)}
+                            className="glass-btn-neon px-2.5 py-1 rounded-lg shrink-0 font-semibold"
+                          >
+                            {isFa ? 'اتصال' : 'Connect'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* 3. Audio Interface & Low-Latency Driver */}
+              <section className="liquid-glass-subtle rounded-2xl p-4 flex flex-col gap-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-[#DB2777] dark:text-[#EC4899]" />
+                  {isFa ? 'کارت صدا و درایور کم‌تأخیر' : 'Audio Interface & ASIO'}
+                </h3>
+
+                <label className="block">
+                  <span className="text-slate-600 dark:text-slate-400 mb-1 block">
+                    {isFa ? 'حالت درایور صدا' : 'Audio Driver Mode'}
+                  </span>
+                  <select
+                    value={audioSettings.driverMode}
+                    onChange={(e) =>
+                      void handleChangeLatency({ driverMode: e.target.value as AudioDriverMode })
+                    }
+                    className="w-full bg-white dark:bg-black/50 border border-slate-300 dark:border-white/15 rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="asio-desktop">
+                      {isFa ? 'درایور کم‌تأخیر حرفه‌ای (دسکتاپ)' : 'ASIO Low-Latency (Desktop)'}
+                    </option>
+                    <option value="wasapi-exclusive">
+                      {isFa ? 'خروجی انحصاری ویندوز' : 'WASAPI Exclusive (Windows)'}
+                    </option>
+                    <option value="coreaudio">
+                      {isFa ? 'صدای هسته سیستم‌عامل مک' : 'CoreAudio (macOS)'}
+                    </option>
+                    <option value="web-low-latency">
+                      {isFa ? 'صدای تعاملی کم‌تأخیر مرورگر' : 'Web Audio Interactive (Browser)'}
+                    </option>
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="text-slate-600 dark:text-slate-400 mb-1 block">
+                      {isFa ? 'اندازه بافر (نمونه)' : 'Buffer Size'}
+                    </span>
+                    <select
+                      value={audioSettings.bufferSize}
+                      onChange={(e) =>
+                        void handleChangeLatency({
+                          bufferSize: Number(e.target.value) as AudioSettings['bufferSize'],
+                        })
+                      }
+                      className="w-full bg-white dark:bg-black/50 border border-slate-300 dark:border-white/15 rounded-xl px-2.5 py-1.5 font-mono text-slate-900 dark:text-slate-100"
+                    >
+                      {[64, 128, 256, 512, 1024].map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="text-slate-600 dark:text-slate-400 mb-1 block">
+                      {isFa ? 'نرخ نمونه‌برداری' : 'Sample Rate'}
+                    </span>
+                    <select
+                      value={audioSettings.sampleRate}
+                      onChange={(e) =>
+                        void handleChangeLatency({
+                          sampleRate: Number(e.target.value) as AudioSettings['sampleRate'],
+                        })
+                      }
+                      className="w-full bg-white dark:bg-black/50 border border-slate-300 dark:border-white/15 rounded-xl px-2.5 py-1.5 font-mono text-slate-900 dark:text-slate-100"
+                    >
+                      <option value={44100}>{isFa ? '۴۴.۱ کیلوهرتز' : '44.1 kHz'}</option>
+                      <option value={48000}>{isFa ? '۴۸ کیلوهرتز' : '48 kHz'}</option>
+                      <option value={96000}>{isFa ? '۹۶ کیلوهرتز' : '96 kHz'}</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block">
+                  <span className="text-slate-600 dark:text-slate-400 mb-1 block">
+                    {isFa ? 'خروجی کارت صدا' : 'Audio Output Device'}
+                  </span>
+                  <select
+                    value={audioSettings.outputDeviceId}
+                    onChange={(e) =>
+                      void handleChangeLatency({ outputDeviceId: e.target.value })
+                    }
+                    className="w-full bg-white dark:bg-black/50 border border-slate-300 dark:border-white/15 rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="default">
+                      {isFa ? 'خروجی پیش‌فرض سیستم' : 'System Default Output'}
+                    </option>
+                    {audioOutputs.map((dev) => (
+                      <option key={dev.deviceId} value={dev.deviceId}>
+                        {dev.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 tabular-nums">
+                  <span>{isFa ? 'تأخیر بافر تخمینی:' : 'Buffer Latency:'}</span>
+                  <span className="font-mono text-[#0284C7] dark:text-[#38BDF8] font-semibold" dir={isFa ? 'rtl' : 'ltr'}>
+                    {isFa
+                      ? `${latencyInfo.bufferLatencyMs} میلی‌ثانیه (${latencyInfo.sampleRate / 1000} کیلوهرتز)`
+                      : `${latencyInfo.bufferLatencyMs} ms (${latencyInfo.sampleRate / 1000} kHz)`}
+                  </span>
+                </div>
+                {!runtimeEnv.isTauri && (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400/90 leading-relaxed">
+                    {isFa
+                      ? 'اتصال مستقیم سخت‌افزاری کارت صدا در نسخه نصبی دسکتاپ کوردی فعال می‌شود.'
+                      : 'Direct hardware ASIO drivers activate in the native Chordi desktop build.'}
+                  </p>
+                )}
+              </section>
+
+              {/* 4. Full Backup & Restore */}
+              <section className="liquid-glass-subtle rounded-2xl p-4 flex flex-col gap-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Download className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                  {isFa ? 'پشتیبان‌گیری و بازیابی کامل' : 'Full Backup & Restore'}
+                </h3>
+                <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {isFa
+                    ? 'شامل تمام تنظیمات، کارت صدا، توالی فعلی، کتابخانه من، امتیاز تمرین‌ها و بانک آهنگ‌ها.'
+                    : 'Saves all settings, audio config, workspace progression, My Library songs, practice scores, and song DB.'}
+                </p>
+
+                <div className="text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
+                  {isFa ? 'آخرین نسخه پشتیبان:' : 'Last backup:'}{' '}
+                  <span className="text-[#DB2777] dark:text-[#EC4899] font-medium">
+                    {lastBackupAt
+                      ? new Date(lastBackupAt).toLocaleString(isFa ? 'fa-IR' : 'en-US')
+                      : isFa
+                      ? 'هنوز گرفته نشده'
+                      : 'Not taken yet'}
+                  </span>
+                </div>
+
+                {showBackupPathPrompt ? (
+                  <div className="p-3 rounded-xl bg-sky-50 dark:bg-black/55 border border-[#0284C7]/40 dark:border-[#38BDF8]/40 space-y-2.5">
+                    <label className="block">
+                      <span className="text-[#0284C7] dark:text-[#38BDF8] font-medium block mb-1">
+                        {isFa
+                          ? 'آدرس یا پوشه محل ذخیره فایل پشتیبان را وارد کنید:'
+                          : 'Enter destination folder / path for your backup:'}
+                      </span>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={pathDraft}
+                        onChange={(e) => setPathDraft(e.target.value)}
+                        placeholder={isFa ? 'مسیر پوشه دلخواه' : 'D:/Backups/Chordi'}
+                        className="w-full bg-white dark:bg-black/60 border border-slate-300 dark:border-white/20 rounded-lg px-2.5 py-1.5 font-mono text-slate-900 dark:text-slate-100"
+                      />
+                    </label>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowBackupPathPrompt(false)}
+                        className="glass-btn px-3 py-1.5 rounded-lg"
+                      >
+                        {isFa ? 'انصراف' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmBackup()}
+                        className="glass-btn-neon px-3 py-1.5 rounded-lg font-semibold"
+                      >
+                        {isFa ? 'تأیید و پشتیبان‌گیری' : 'Confirm & Backup'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowBackupPathPrompt(true)}
+                      className="glass-btn-neon px-3.5 py-2 rounded-xl font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {isFa ? 'پشتیبان‌گیری کامل' : 'Create Backup'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="glass-btn px-3 py-2 rounded-xl inline-flex items-center gap-1.5"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      {isFa ? 'بازیابی پشتیبان' : 'Restore Backup'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onResetDefaults}
+                      className="glass-btn px-3 py-2 rounded-xl text-rose-600 dark:text-rose-300 inline-flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      {isFa ? 'بازنشانی' : 'Reset'}
+                    </button>
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept=".json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) onRestoreBackupFile(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* 5. Internal Famous Songs Chord Database Update */}
+              <section className="liquid-glass-subtle rounded-2xl p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-2.5">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Database className="w-4 h-4 text-amber-500 dark:text-[#FFD43B]" />
+                    {isFa ? 'به‌روزرسانی بانک آکوردهای محبوب' : 'World Song Chords Database'}
+                  </h3>
+
+                  <div className="text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2 tabular-nums">
+                    <span>{isFa ? `${totalSongs} آهنگ معروف` : `${totalSongs} famous songs`}</span>
+                    <span>·</span>
+                    <span>{isFa ? `${dbSizeKb} کیلوبایت` : `${dbSizeKb} KB`}</span>
+                    <span>·</span>
+                    <span>{isFa ? `نسخه ${chordDbState.version}` : chordDbState.version}</span>
+                  </div>
+
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {isFa
+                      ? 'این بانک شامل آکوردهای پاپ، راک، جاز، هیپ‌هاپ، الکترونیک، کلاسیک و ایرانی است و با یک کلیک به‌صورت خودکار به‌روزرسانی می‌شود.'
+                      : 'Includes Pop, Rock, Jazz, Hip-Hop, Electronic, Classical, and Persian hits. Updates silently from internal curated catalogs.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isUpdatingDb}
+                  onClick={() => void handleUpdateDb()}
+                  className="glass-btn px-3.5 py-2.5 rounded-xl text-amber-700 dark:text-[#FFD43B] font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingDb ? 'animate-spin' : ''}`} />
+                  {isUpdatingDb
+                    ? isFa
+                      ? 'در حال بررسی و به‌روزرسانی...'
+                      : 'Updating library...'
+                    : isFa
+                    ? 'بررسی و دریافت آکوردهای جدید'
+                    : 'Update Song Chord Library'}
+                </button>
+              </section>
+            </div>
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
+  );
+};
