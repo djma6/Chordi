@@ -17,12 +17,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -33,13 +33,16 @@ jobs:
           workspaces: ./src-tauri -> target
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
+
+      - name: Build frontend bundle
+        run: npm run build
 
       - name: Build Windows EXE (NSIS) & MSI installer
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 
       - name: Upload Windows EXE & MSI installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Chordi-Windows-Installer
           if-no-files-found: error

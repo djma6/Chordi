@@ -16,8 +16,8 @@
 اگر روی ویندوز **Node.js** و **Rust** نصب دارید، داخل پوشه پروژه این دستورها را بزنید:
 
 ```bash
-npm install
-npx @tauri-apps/cli@2 build --bundles nsis,msi
+npm install --legacy-peer-deps
+npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 ```
 
 فایل نصبی نهایی در مسیر زیر ساخته می‌شود:
