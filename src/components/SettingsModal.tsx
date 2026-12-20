@@ -35,7 +35,6 @@ import type { ChordDbState } from '../data/famousSongsDb.ts';
 import { getApproximateDbBytes, getMergedSongDatabase } from '../data/famousSongsDb.ts';
 import type { AudioDriverMode, AudioSettings, InstrumentType, PianoVoiceMode } from '../theory/types.ts';
 import { buildChordVoicing } from '../theory/chords.ts';
-import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 
 interface SettingsModalProps {
@@ -704,22 +703,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? 'بررسی و دریافت آکوردهای جدید'
                     : 'Update Song Chord Library'}
                 </button>
-              </section>
-
-              {/* 5b. Install Chordi on Desktop / Mobile */}
-              <section className="md:col-span-2 liquid-glass-subtle rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 border border-[#0369A1]/25 dark:border-[#38BDF8]/25">
-                <div className="space-y-1 min-w-[220px] flex-1">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Download className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
-                    {isFa ? 'نصب کوردی روی سیستم یا گوشی' : 'Install Chordi on Your Device'}
-                  </h3>
-                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {isFa
-                      ? 'کوردی را به‌صورت یک برنامه مستقل و آفلاین روی ویندوز، مک، لینوکس یا موبایل نصب کنید تا همیشه از دسکتاپ و بدون نیاز به مرورگر اجرا شود.'
-                      : 'Install Chordi as a standalone, offline-ready app on Windows, macOS, Linux, or mobile for instant desktop launch.'}
-                  </p>
-                </div>
-                <PWAInstallButton variant="card" />
               </section>
 
               {/* 6. About Chordi / درباره کوردی */}

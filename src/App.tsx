@@ -89,7 +89,7 @@ import { PageFooterBanner } from './components/PageFooterBanner.tsx';
 import { TutorialPage } from './components/TutorialPage.tsx';
 import { AudioAnalysisPanel } from './components/AudioAnalysisPanel.tsx';
 import { PreviewInstrumentProvider } from './components/CompactChordKeyboard.tsx';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/PWAInstallButton.tsx';
 import { TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 
 type WorkspaceTab = 'theory' | 'scales' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
@@ -1147,8 +1147,6 @@ export default function App() {
             <Settings className="w-3.5 h-3.5 shrink-0" />
             <span>{t.settingsBtn}</span>
           </button>
-
-          <PWAInstallButton variant="compact" />
         </nav>
       </header>
 
@@ -1264,9 +1262,26 @@ export default function App() {
           ))}
         </div>
 
-        {/* FAR RIGHT Side: Scales Index Button & Active Scale with short key symbol (e.g., Dm) */}
+        {/* FAR RIGHT Side: Scales Index Button & Active Scale with short key symbol (swapped order) */}
         <div className="flex items-center justify-end justify-self-end gap-2.5 text-xs w-full md:w-auto" dir={isFa ? 'rtl' : 'ltr'}>
-          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 px-2 border-e border-slate-300 dark:border-white/12">
+          <button
+            type="button"
+            onClick={() => setShowTreeDrawer((s) => !s)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border transition-all duration-100 whitespace-nowrap font-semibold shrink-0 ${
+              showTreeDrawer
+                ? 'bg-[#38BDF8]/18 border-[#0284C7]/60 dark:border-[#38BDF8]/65 text-[#0284C7] dark:text-[#38BDF8]'
+                : 'glass-btn text-slate-900 dark:text-slate-100'
+            }`}
+          >
+            {showTreeDrawer ? (
+              <PanelLeftClose className="w-3.5 h-3.5 text-[#DB2777] dark:text-[#EC4899]" />
+            ) : (
+              <PanelLeftOpen className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
+            )}
+            {t.libraryMenu}
+          </button>
+
+          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 px-2 border-s border-slate-300 dark:border-white/12">
             {activeScale && (
               <span
                 dir="ltr"
@@ -1290,23 +1305,6 @@ export default function App() {
               {camelotBridge.primary.camelotCode} / {camelotBridge.primary.openKeyCode}
             </span>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setShowTreeDrawer((s) => !s)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border transition-all duration-100 whitespace-nowrap font-semibold shrink-0 ${
-              showTreeDrawer
-                ? 'bg-[#38BDF8]/18 border-[#0284C7]/60 dark:border-[#38BDF8]/65 text-[#0284C7] dark:text-[#38BDF8]'
-                : 'glass-btn text-slate-900 dark:text-slate-100'
-            }`}
-          >
-            {showTreeDrawer ? (
-              <PanelLeftClose className="w-3.5 h-3.5 text-[#DB2777] dark:text-[#EC4899]" />
-            ) : (
-              <PanelLeftOpen className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" />
-            )}
-            {t.libraryMenu}
-          </button>
         </div>
       </div>
 

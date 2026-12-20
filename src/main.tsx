@@ -4,7 +4,7 @@ import App from './App.tsx';
 import {LanguageProvider} from './i18n/translations.tsx';
 import './index.css';
 
-if (typeof window !== 'undefined') {
+if (import.meta.env.PROD && typeof window !== 'undefined') {
   registerSW({
     immediate: true,
     onRegisteredSW(_swUrl, registration) {
