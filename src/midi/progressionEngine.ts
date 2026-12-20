@@ -128,18 +128,18 @@ export function getDefaultBeatsForTimeSig(sig: TimeSignature): number {
 
 /**
  * Applies musical swing timing to offbeat 8th-note grid positions.
- * swingPct = 0..75 (0 = straight, 50 = light shuffle, 66 = triplet swing).
+ * swingPct = 0..100 (0 = straight, 50 = light shuffle, 66 = triplet swing, 100 = heavy dotted shuffle).
  */
 export function applySwingToTick(tickInBar: number, swingPct: number): number {
-  const clamped = Math.max(0, Math.min(75, swingPct));
+  const clamped = Math.max(0, Math.min(100, swingPct));
   if (clamped <= 0) return tickInBar;
   const eighth = MIDI_PPQ / 2;
   const beatIdx = Math.floor(tickInBar / MIDI_PPQ);
   const posInBeat = tickInBar - beatIdx * MIDI_PPQ;
   // Detect offbeat 8th notes (around 240 ticks inside a 480-PPQ quarter note)
   if (Math.abs(posInBeat - eighth) <= 45) {
-    const maxShift = MIDI_PPQ / 6; // 80 ticks = exact triplet swing at 100%
-    const shift = Math.round((clamped / 75) * maxShift);
+    const maxShift = MIDI_PPQ / 4; // 120 ticks at 100% (80 ticks ≈ exact triplet swing around 67%)
+    const shift = Math.round((clamped / 100) * maxShift);
     return tickInBar + shift;
   }
   return tickInBar;

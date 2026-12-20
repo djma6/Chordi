@@ -89,6 +89,7 @@ import { PageFooterBanner } from './components/PageFooterBanner.tsx';
 import { TutorialPage } from './components/TutorialPage.tsx';
 import { AudioAnalysisPanel } from './components/AudioAnalysisPanel.tsx';
 import { PreviewInstrumentProvider } from './components/CompactChordKeyboard.tsx';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 
 type WorkspaceTab = 'theory' | 'scales' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
@@ -187,6 +188,10 @@ export default function App() {
 
   const [bpm, setBpm] = useState<number>(120);
   const [swing, setSwing] = useState<number>(0);
+  const swingRef = useRef<number>(0);
+  useEffect(() => {
+    swingRef.current = swing;
+  }, [swing]);
   const [timeSignature, setTimeSignature] = useState<TimeSignature>('4/4');
   const [bars, setBars] = useState<ProgressionBar[]>([]);
   const [selectedBarId, setSelectedBarId] = useState<string | null>(null);
@@ -650,16 +655,34 @@ export default function App() {
       });
 
       eventsToPlay.forEach((ev) => {
-        const startMs = ev.startTick * msPerTick;
+        const baseStartMs = ev.startTick * msPerTick;
         const durSec = Math.max(0.12, (ev.durationTick * msPerTick) / 1000);
         const timer = window.setTimeout(() => {
-          audioEngine.triggerNote(ev.midi, ev.centOffset, currentInstrument, ev.velocity, durSec);
-          void sendRawMidiBytes([0x90 | (ev.channel & 0x0f), ev.midi, ev.velocity]);
-          const offTimer = window.setTimeout(() => {
-            void sendRawMidiBytes([0x80 | (ev.channel & 0x0f), ev.midi, 0]);
-          }, durSec * 1000);
-          playbackTimersRef.current.push(offTimer);
-        }, startMs);
+          // Live swing: read current slider value at trigger time so changes apply immediately!
+          const liveSwing = swingRef.current;
+          const posInBeat = ev.startTick % MIDI_PPQ;
+          const isOffbeat8th = Math.abs(posInBeat - MIDI_PPQ / 2) <= 45;
+          const extraSwingMs =
+            isOffbeat8th && liveSwing > 0
+              ? Math.round((Math.max(0, Math.min(100, liveSwing)) / 100) * (MIDI_PPQ / 4)) * msPerTick
+              : 0;
+
+          const fireNote = () => {
+            audioEngine.triggerNote(ev.midi, ev.centOffset, currentInstrument, ev.velocity, durSec);
+            void sendRawMidiBytes([0x90 | (ev.channel & 0x0f), ev.midi, ev.velocity]);
+            const offTimer = window.setTimeout(() => {
+              void sendRawMidiBytes([0x80 | (ev.channel & 0x0f), ev.midi, 0]);
+            }, durSec * 1000);
+            playbackTimersRef.current.push(offTimer);
+          };
+
+          if (extraSwingMs > 2) {
+            const swungTimer = window.setTimeout(fireNote, extraSwingMs);
+            playbackTimersRef.current.push(swungTimer);
+          } else {
+            fireNote();
+          }
+        }, baseStartMs);
         playbackTimersRef.current.push(timer);
       });
 
@@ -682,13 +705,17 @@ export default function App() {
     }
     setIsPlaying(true);
     setPlayingSongId(null);
-    scheduleCycle(effectiveMidiEvents, bars, bpm, instrument);
-  }, [isPlaying, stopPlayback, bars, scheduleCycle, effectiveMidiEvents, bpm, instrument, showToast, isFa]);
+    // Pass straight unswung events when playing progression so swingRef applies live without double-shifting
+    const eventsForLiveSwing =
+      customMidiEvents ?? compileProgressionToMidiEvents(bars, tuning, 0);
+    scheduleCycle(eventsForLiveSwing, bars, bpm, instrument);
+  }, [isPlaying, stopPlayback, bars, scheduleCycle, customMidiEvents, tuning, bpm, instrument, showToast, isFa]);
 
   const handlePreviewSavedSong = (song: SavedSongProject) => {
     stopPlayback();
     if (song.bars.length === 0) return;
-    const events = compileProgressionToMidiEvents(song.bars, song.tuning, song.swing);
+    swingRef.current = song.swing;
+    const events = compileProgressionToMidiEvents(song.bars, song.tuning, 0);
     setIsPlaying(true);
     setPlayingSongId(song.id);
     scheduleCycle(events, song.bars, song.bpm, song.instrument);
@@ -1120,6 +1147,8 @@ export default function App() {
             <Settings className="w-3.5 h-3.5 shrink-0" />
             <span>{t.settingsBtn}</span>
           </button>
+
+          <PWAInstallButton variant="compact" />
         </nav>
       </header>
 
@@ -1328,13 +1357,13 @@ export default function App() {
                 <input
                   type="range"
                   min={0}
-                  max={75}
+                  max={100}
                   step={1}
                   value={swing}
                   onChange={(e) => setSwing(Number(e.target.value))}
-                  className="w-14 accent-[#EC4899]"
+                  className="w-16 accent-[#EC4899]"
                 />
-                <span className="font-mono text-[#DB2777] dark:text-[#EC4899] tabular-nums w-7" dir="ltr">
+                <span className="font-mono text-[#DB2777] dark:text-[#EC4899] tabular-nums w-8" dir="ltr">
                   {swing}%
                 </span>
               </label>
@@ -2084,6 +2113,7 @@ export default function App() {
         }}
         onDismiss={() => setBackupReminderMode('none')}
       />
+      <OfflineIndicator />
     </div>
     </PreviewInstrumentProvider>
   );

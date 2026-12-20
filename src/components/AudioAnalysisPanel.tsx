@@ -20,7 +20,10 @@ import {
   MAX_AUDIO_ANALYSIS_SECONDS,
   type AudioAnalysisResult,
 } from '../audio/audioAnalyzer.ts';
-import { writeAudioDescriptionAndDownload } from '../audio/audioMetadataWriter.ts';
+import {
+  extractCoverArtFromAudioFile,
+  writeAudioDescriptionAndDownload,
+} from '../audio/audioMetadataWriter.ts';
 import { mapScaleToCamelot } from '../theory/camelot.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
 import { useLanguage } from '../i18n/translations.tsx';
@@ -71,9 +74,11 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
   const [renameSeparator, setRenameSeparator] = useState<' - ' | '_' | ' ' | ' | '>(' - ');
   const [renameBaseDraft, setRenameBaseDraft] = useState<string>('');
 
-  // Audio preview playback
+  // Audio preview playback & embedded cover art
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const coverArtUrlRef = useRef<string | null>(null);
+  const [coverArtUrl, setCoverArtUrl] = useState<string | null>(null);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
   const [previewProgress, setPreviewProgress] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -81,6 +86,7 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
   useEffect(() => {
     return () => {
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      if (coverArtUrlRef.current) URL.revokeObjectURL(coverArtUrlRef.current);
     };
   }, []);
 
@@ -142,6 +148,18 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
     setProgressPct(5);
     setStageText(stageLabel('decoding'));
     loadPreviewAudio(file);
+    if (coverArtUrlRef.current) {
+      URL.revokeObjectURL(coverArtUrlRef.current);
+      coverArtUrlRef.current = null;
+    }
+    setCoverArtUrl(null);
+    void extractCoverArtFromAudioFile(file).then((artUrl) => {
+      if (artUrl) {
+        if (coverArtUrlRef.current) URL.revokeObjectURL(coverArtUrlRef.current);
+        coverArtUrlRef.current = artUrl;
+        setCoverArtUrl(artUrl);
+      }
+    });
 
     try {
       const offline = await analyzeAudioFileOffline(file, (pct, stage) => {
@@ -235,7 +253,8 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
       setProgressPct(100);
       setStageText(stageLabel('done'));
       setResult(finalResult);
-      setDescriptionDraft(isFa ? finalResult.descriptionFa : finalResult.descriptionEn);
+      // Always default File Description Metadata to DJ-readable English (Rekordbox / Traktor / Serato)
+      setDescriptionDraft(finalResult.descriptionEn);
       const dot = file.name.lastIndexOf('.');
       setRenameBaseDraft(dot > 0 ? file.name.slice(0, dot) : file.name);
     } catch (err) {
@@ -564,7 +583,14 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
             {/* Waveform & Audio Preview Player */}
             <div className="liquid-glass-subtle rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  {coverArtUrl && (
+                    <img
+                      src={coverArtUrl}
+                      alt={result.fileName}
+                      className="w-14 h-14 rounded-xl object-cover border border-slate-300 dark:border-white/20 shadow-md shrink-0"
+                    />
+                  )}
                   <button
                     type="button"
                     onClick={togglePreviewPlay}
@@ -575,8 +601,8 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
                   </button>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
-                      <FileAudio className="w-3.5 h-3.5 text-[#0369A1] dark:text-[#38BDF8]" />
-                      {result.fileName}
+                      <FileAudio className="w-3.5 h-3.5 text-[#0369A1] dark:text-[#38BDF8] shrink-0" />
+                      <span className="truncate">{result.fileName}</span>
                     </div>
                     <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                       {isFa
@@ -893,10 +919,16 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
               </div>
               <textarea
                 rows={5}
+                dir="ltr"
                 value={descriptionDraft}
                 onChange={(e) => setDescriptionDraft(e.target.value)}
-                className="w-full rounded-xl bg-white dark:bg-black/45 border border-slate-300 dark:border-white/15 p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none focus:border-[#0369A1] dark:focus:border-[#38BDF8]"
+                className="w-full rounded-xl bg-white dark:bg-black/45 border border-slate-300 dark:border-white/15 p-3 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none focus:border-[#0369A1] dark:focus:border-[#38BDF8]"
               />
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                {isFa
+                  ? 'قالب انگلیسی استاندارد و سازگار با نرم‌افزارهای دی‌جی (Rekordbox، Traktor و Serato)'
+                  : 'Standard English DJ-compatible format for Rekordbox, Traktor, and Serato.'}
+              </p>
               <button
                 type="button"
                 onClick={() => void handleSaveWithDescription()}

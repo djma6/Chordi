@@ -421,15 +421,16 @@ export function buildAnalysisDescription(result: Omit<AudioAnalysisResult, 'desc
 } {
   const chordLine =
     result.detectedChords.length > 0
-      ? result.detectedChords.map((c) => c.symbol).join(' -> ')
-      : '—';
+      ? result.detectedChords.map((c) => c.symbol).join(' - ')
+      : 'N/A';
 
+  // Crisp English DJ-software compatible string (Rekordbox / Traktor / Serato)
   const descriptionEn = [
-    `Analyzed by Chordi (${result.source === 'online' ? 'Online AI' : 'Offline DSP'})`,
-    `Key: ${result.primaryKey.keyNameEn} (${result.primaryKey.camelotCode} / ${result.primaryKey.openKeyCode}) — ${result.primaryKey.confidencePct}% confidence`,
-    `Tempo: ${result.bpm} BPM (${result.exactBpm} exact)`,
-    `Energy: ${result.energyScore}/100 | Loudness: ${result.loudnessDbFs} dBFS | Brightness: ${result.brightnessHz} Hz`,
-    `Detected Chords: ${chordLine}`,
+    `${result.bpm} BPM - ${result.primaryKey.camelotCode} (${result.primaryKey.shortKey})`,
+    `Key: ${result.primaryKey.keyNameEn} (${result.primaryKey.openKeyCode})`,
+    `Energy: ${result.energyScore}/100`,
+    `Chords: ${chordLine}`,
+    `Analyzed by Chordi`,
   ].join(' | ');
 
   const descriptionFa = [

@@ -74,17 +74,28 @@ export function embedDescriptionIntoMp3(
   }
   const audioPayload = rawBytes.subarray(audioStart);
 
-  // COMM frame payload: encoding (0x01 UTF-16) + lang ("eng") + shortDesc ("" + UTF-16 null) + text (UTF-16 w/ BOM)
-  const descUtf16 = utf16LeWithBom(meta.description);
-  const commPayload = new Uint8Array(1 + 3 + 4 + descUtf16.length);
-  commPayload[0] = 0x01; // UTF-16 with BOM
-  commPayload.set(asciiBytes('eng'), 1);
-  // empty short content descriptor terminated with 0x00 0x00 (UTF-16 BOM + null)
-  commPayload[4] = 0xff;
-  commPayload[5] = 0xfe;
-  commPayload[6] = 0x00;
-  commPayload[7] = 0x00;
-  commPayload.set(descUtf16, 8);
+  // COMM frame payload: use ISO-8859-1 (0x00) for pure ASCII so Rekordbox/Traktor/Serato parse seamlessly;
+  // fall back to UTF-16 LE w/ BOM (0x01) if non-ASCII characters are present.
+  const isPureAscii = /^[\x20-\x7e\r\n]*$/.test(meta.description);
+  let commPayload: Uint8Array;
+  if (isPureAscii) {
+    const descAscii = asciiBytes(meta.description);
+    commPayload = new Uint8Array(1 + 3 + 1 + descAscii.length);
+    commPayload[0] = 0x00; // ISO-8859-1
+    commPayload.set(asciiBytes('eng'), 1);
+    commPayload[4] = 0x00; // empty short descriptor null terminator
+    commPayload.set(descAscii, 5);
+  } else {
+    const descUtf16 = utf16LeWithBom(meta.description);
+    commPayload = new Uint8Array(1 + 3 + 4 + descUtf16.length);
+    commPayload[0] = 0x01; // UTF-16 with BOM
+    commPayload.set(asciiBytes('eng'), 1);
+    commPayload[4] = 0xff;
+    commPayload[5] = 0xfe;
+    commPayload[6] = 0x00;
+    commPayload[7] = 0x00;
+    commPayload.set(descUtf16, 8);
+  }
 
   const bpmStr = String(Math.round(meta.bpm));
   const bpmPayload = new Uint8Array(1 + bpmStr.length);
@@ -207,4 +218,143 @@ export async function writeAudioDescriptionAndDownload(
     outName
   );
   return { mode: 'sidecar-txt', outputName: outName };
+}
+
+function readBigEndianUint32(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) >>> 0) +
+    ((bytes[offset + 1] << 16) >>> 0) +
+    ((bytes[offset + 2] << 8) >>> 0) +
+    (bytes[offset + 3] >>> 0)
+  );
+}
+
+function findNullTerminator(bytes: Uint8Array, start: number, end: number, doubleByte: boolean): number {
+  if (!doubleByte) {
+    for (let i = start; i < end; i++) {
+      if (bytes[i] === 0x00) return i;
+    }
+    return -1;
+  }
+  for (let i = start; i + 1 < end; i += 2) {
+    if (bytes[i] === 0x00 && bytes[i + 1] === 0x00) return i;
+  }
+  return -1;
+}
+
+/**
+ * Extracts embedded album cover art from MP3 (ID3v2.3 / ID3v2.4 APIC frame)
+ * or FLAC (METADATA_BLOCK_PICTURE block type 6).
+ * Returns an object URL (caller should revoke on cleanup) or null if none found.
+ */
+export async function extractCoverArtFromAudioFile(file: File): Promise<string | null> {
+  try {
+    // Only scan the leading 4 MB header slice so huge lossless tracks stay instant
+    const sliceLen = Math.min(file.size, 4 * 1024 * 1024);
+    const bytes = new Uint8Array(await file.slice(0, sliceLen).arrayBuffer());
+
+    // ── MP3 ID3v2.3 / ID3v2.4 APIC ──
+    if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+      const versionMajor = bytes[3];
+      const tagSize = readSyncSafeInt(bytes, 6);
+      const tagEnd = Math.min(bytes.length, 10 + tagSize);
+      const flags = bytes[5];
+      let pos = 10;
+
+      // Skip optional extended header
+      if ((flags & 0x40) !== 0 && pos + 4 <= tagEnd) {
+        const extSize =
+          versionMajor === 4 ? readSyncSafeInt(bytes, pos) : readBigEndianUint32(bytes, pos);
+        pos += versionMajor === 4 ? extSize : 4 + extSize;
+      }
+
+      while (pos + 10 <= tagEnd) {
+        const frameId = String.fromCharCode(
+          bytes[pos],
+          bytes[pos + 1],
+          bytes[pos + 2],
+          bytes[pos + 3]
+        );
+        if (bytes[pos] === 0) break; // padding
+        const frameSize =
+          versionMajor === 4
+            ? readSyncSafeInt(bytes, pos + 4)
+            : readBigEndianUint32(bytes, pos + 4);
+        if (frameSize <= 0 || pos + 10 + frameSize > tagEnd) break;
+
+        if (frameId === 'APIC') {
+          const payloadStart = pos + 10;
+          const payloadEnd = payloadStart + frameSize;
+          const encoding = bytes[payloadStart];
+          const mimeEnd = findNullTerminator(bytes, payloadStart + 1, payloadEnd, false);
+          if (mimeEnd > payloadStart) {
+            let mime = '';
+            for (let i = payloadStart + 1; i < mimeEnd; i++) {
+              mime += String.fromCharCode(bytes[i]);
+            }
+            const picTypePos = mimeEnd + 1;
+            const descStart = picTypePos + 1;
+            const isUtf16 = encoding === 1 || encoding === 2;
+            const descEnd = findNullTerminator(bytes, descStart, payloadEnd, isUtf16);
+            if (descEnd >= descStart) {
+              const imgStart = descEnd + (isUtf16 ? 2 : 1);
+              if (imgStart < payloadEnd) {
+                const imgBytes = bytes.slice(imgStart, payloadEnd);
+                const safeMime =
+                  mime.startsWith('image/') ? mime : mime.toLowerCase().includes('png') ? 'image/png' : 'image/jpeg';
+                return URL.createObjectURL(new Blob([imgBytes], { type: safeMime }));
+              }
+            }
+          }
+        }
+        pos += 10 + frameSize;
+      }
+    }
+
+    // ── FLAC METADATA_BLOCK_PICTURE (type 6) ──
+    if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x66 &&
+      bytes[1] === 0x4c &&
+      bytes[2] === 0x61 &&
+      bytes[3] === 0x43
+    ) {
+      let pos = 4;
+      while (pos + 4 <= bytes.length) {
+        const header = bytes[pos];
+        const isLast = (header & 0x80) !== 0;
+        const blockType = header & 0x7f;
+        const blockLen = (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3];
+        pos += 4;
+        if (pos + blockLen > bytes.length) break;
+
+        if (blockType === 6 && blockLen >= 32) {
+          let p = pos + 4; // skip picture type
+          const mimeLen = readBigEndianUint32(bytes, p);
+          p += 4;
+          if (p + mimeLen + 4 <= pos + blockLen) {
+            let mime = '';
+            for (let i = 0; i < mimeLen; i++) mime += String.fromCharCode(bytes[p + i]);
+            p += mimeLen;
+            const descLen = readBigEndianUint32(bytes, p);
+            p += 4 + descLen + 16; // skip description + width/height/depth/colors
+            if (p + 4 <= pos + blockLen) {
+              const dataLen = readBigEndianUint32(bytes, p);
+              p += 4;
+              if (dataLen > 0 && p + dataLen <= pos + blockLen) {
+                const imgBytes = bytes.slice(p, p + dataLen);
+                const safeMime = mime.startsWith('image/') ? mime : 'image/jpeg';
+                return URL.createObjectURL(new Blob([imgBytes], { type: safeMime }));
+              }
+            }
+          }
+        }
+        pos += blockLen;
+        if (isLast) break;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }

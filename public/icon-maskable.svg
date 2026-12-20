@@ -1,0 +1,33 @@
+<svg width="512" height="512" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D162C" />
+      <stop offset="55%" stop-color="#141835" />
+      <stop offset="100%" stop-color="#26102F" />
+    </linearGradient>
+    <linearGradient id="bar1" x1="17" y1="26" x2="17" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+    <linearGradient id="bar2" x1="29" y1="15" x2="29" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#EC4899" />
+    </linearGradient>
+    <linearGradient id="bar3" x1="41" y1="22" x2="41" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C084FC" />
+      <stop offset="100%" stop-color="#EC4899" />
+    </linearGradient>
+    <linearGradient id="bar4" x1="51" y1="13" x2="51" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F9A8D4" />
+      <stop offset="100%" stop-color="#DB2777" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="64" height="64" fill="url(#bg)" />
+  <g transform="translate(32 32) scale(0.72) translate(-32 -32)">
+    <rect x="13" y="27" width="8" height="22" rx="4" fill="url(#bar1)" />
+    <rect x="25" y="16" width="8" height="33" rx="4" fill="url(#bar2)" />
+    <rect x="37" y="22" width="8" height="27" rx="4" fill="url(#bar3)" />
+    <rect x="49" y="13" width="4.5" height="36" rx="2.25" fill="url(#bar4)" />
+  </g>
+</svg>

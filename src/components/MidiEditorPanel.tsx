@@ -148,14 +148,22 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   const [rollSwing, setRollSwing] = useState<number>(swingPct);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
 
-  // Local Scale Highlight selector for easy composing inside the Piano Roll
+  // Local Scale Highlight selector + Ableton-style Scale-Only Fold mode
   const [guideScaleId, setGuideScaleId] = useState<string>(scaleId ?? 'follow');
   const [guideRootQS, setGuideRootQS] = useState<number>(rootQuarterStep);
+  const [scaleOnlyFold, setScaleOnlyFold] = useState<boolean>(false);
+  const [octaveRange, setOctaveRange] = useState<'auto' | 2 | 3 | 4 | 5>('auto');
   useEffect(() => {
     setGuideRootQS(rootQuarterStep);
   }, [rootQuarterStep]);
 
-  // Right-click AI chord suggestion menu
+  // FL Studio mouse navigation (middle-drag or Space+drag pan, Ctrl/Alt/Shift wheel)
+  const [isPanning, setIsPanning] = useState<boolean>(false);
+  const spaceHeldRef = useRef<boolean>(false);
+  const panDragRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
+  const velocityScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Shift + Right-click AI chord suggestion menu
   const [chordMenu, setChordMenu] = useState<{
     x: number;
     y: number;
@@ -186,9 +194,9 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   // Undo History, Zoom, Length (bars), and Resizable Window/Velocity Heights
   const [undoStack, setUndoStack] = useState<MidiNoteEvent[][]>([]);
   const undoStackRef = useRef<MidiNoteEvent[][]>([]);
-  const [zoomX, setZoomX] = useState<number>(1); // 0.45 .. 2.4
-  const [rowHeight, setRowHeight] = useState<number>(22); // 16 .. 34
-  const [rollBarsLength, setRollBarsLength] = useState<number>(4); // user-configurable MIDI length in bars
+  const [zoomX, setZoomX] = useState<number>(1); // 0.35 .. 3.0
+  const [rowHeight, setRowHeight] = useState<number>(22); // 14 .. 36
+  const [rollBarsLength, setRollBarsLength] = useState<number>(4); // user-configurable MIDI length in bars (1..512)
   const [rollViewportHeight, setRollViewportHeight] = useState<number>(440); // resizable piano roll height
   const [velocityHeight, setVelocityHeight] = useState<number>(88); // resizable velocity lane height
 
@@ -216,18 +224,28 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   // Global pointer drag listeners for resizing Piano Roll viewport and Velocity lane
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      const pan = panDragRef.current;
+      if (pan && scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft = Math.max(0, pan.scrollLeft - (e.clientX - pan.startX));
+        scrollContainerRef.current.scrollTop = Math.max(0, pan.scrollTop - (e.clientY - pan.startY));
+        return;
+      }
       const r = panelResizeRef.current;
       if (!r) return;
       const dy = e.clientY - r.startY;
       if (r.target === 'roll') {
-        setRollViewportHeight(Math.max(240, Math.min(860, Math.round(r.startH + dy))));
+        setRollViewportHeight(Math.max(220, Math.min(860, Math.round(r.startH + dy))));
       } else {
-        // Dragging splitter up increases velocity height
+        // Dragging splitter up increases velocity height; down shrinks it
         setVelocityHeight(Math.max(52, Math.min(260, Math.round(r.startH - dy))));
       }
     };
     const onUp = () => {
       panelResizeRef.current = null;
+      if (panDragRef.current) {
+        panDragRef.current = null;
+        setIsPanning(false);
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -389,6 +407,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   const handleGridContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('[data-note-id]')) return;
     e.preventDefault();
+    // Only Shift + Right-Click on empty grid opens the 4 Smart AI Chords suggestion menu
+    if (!e.shiftKey) return;
     const el = gridRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -545,6 +565,49 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     return inspectMidiBinary(bytes);
   }, [events, rollBpm, timeSignature, microtonalMode]);
 
+  // Track Space key for FL Studio-style Space+Left-Drag panning
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') spaceHeldRef.current = true;
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') spaceHeldRef.current = false;
+    };
+    const onBlur = () => {
+      spaceHeldRef.current = false;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // FL Studio mouse wheel zoom/scroll: Ctrl+Wheel = X zoom, Alt+Wheel = Y zoom, Shift+Wheel = X scroll
+  useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        setZoomX((z) => Math.max(0.35, Math.min(3.0, Math.round(z * factor * 100) / 100)));
+      } else if (e.altKey) {
+        e.preventDefault();
+        const step = e.deltaY < 0 ? 2 : -2;
+        setRowHeight((h) => Math.max(14, Math.min(36, h + step)));
+      } else if (e.shiftKey) {
+        e.preventDefault();
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft + (e.deltaY !== 0 ? e.deltaY : e.deltaX));
+      }
+    };
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, []);
+
   const { minMidi, maxMidi, totalTicks } = useMemo(() => {
     let min = 48;
     let max = 76;
@@ -568,18 +631,45 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     } else {
       endMax = Math.max(endMax, playheadTick + MIDI_PPQ * 2);
     }
+
+    if (octaveRange !== 'auto') {
+      const center = events.length > 0 ? Math.round((min + max) / 2) : 60;
+      const halfSpan = Math.floor((octaveRange * 12) / 2);
+      const rMin = Math.max(12, Math.min(96 - octaveRange * 12, center - halfSpan));
+      const rMax = Math.min(108, rMin + octaveRange * 12);
+      return {
+        minMidi: Math.min(rMin, min),
+        maxMidi: Math.max(rMax, max),
+        totalTicks: Math.max(configuredTicks, endMax),
+      };
+    }
+
     return {
       minMidi: Math.max(24, min - 3),
       maxMidi: Math.min(96, max + 3),
       totalTicks: Math.max(configuredTicks, endMax),
     };
-  }, [events, liveHeldNotes, rollRecording, playheadTick, barTicks, rollBarsLength]);
+  }, [events, liveHeldNotes, rollRecording, playheadTick, barTicks, rollBarsLength, octaveRange]);
 
   const pitchRows = useMemo(() => {
     const rows: number[] = [];
-    for (let m = maxMidi; m >= minMidi; m--) rows.push(m);
-    return rows;
-  }, [minMidi, maxMidi]);
+    const activeMidis = new Set(events.map((e) => e.midi));
+    liveHeldNotes.forEach((h) => activeMidis.add(h.midi));
+    for (let m = maxMidi; m >= minMidi; m--) {
+      if (scaleOnlyFold && scalePcs && scalePcs.size > 0) {
+        const pc = normalizePitchClass12(m);
+        if (!scalePcs.has(pc) && !activeMidis.has(m)) continue;
+      }
+      rows.push(m);
+    }
+    return rows.length > 0 ? rows : [60];
+  }, [minMidi, maxMidi, scaleOnlyFold, scalePcs, events, liveHeldNotes]);
+
+  const pitchRowIndexMap = useMemo(() => {
+    const map = new Map<number, number>();
+    pitchRows.forEach((m, idx) => map.set(m, idx));
+    return map;
+  }, [pitchRows]);
 
   const totalBeats = Math.ceil(totalTicks / MIDI_PPQ);
   const effectiveTicks = totalBeats * MIDI_PPQ;
@@ -990,8 +1080,20 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     }, 450);
   };
 
-  // Grid Marquee Selection & Click-to-Insert
+  // Grid Panning (middle-drag / Space+drag), Marquee Selection & Click-to-Insert
   const handleGridPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // FL Studio middle-mouse drag OR Space + left-drag pans viewport
+    if ((e.button === 1 || (e.button === 0 && spaceHeldRef.current)) && scrollContainerRef.current) {
+      e.preventDefault();
+      panDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        scrollLeft: scrollContainerRef.current.scrollLeft,
+        scrollTop: scrollContainerRef.current.scrollTop,
+      };
+      setIsPanning(true);
+      return;
+    }
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('[data-note-id]')) return;
     const el = gridRef.current;
@@ -1033,7 +1135,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
       const botPx = Math.max(next.startY, next.curY);
       const hits = new Set(next.baseSelection);
       for (const ev of eventsRef.current) {
-        const rowIdx = maxMidi - ev.midi;
+        const rowIdx = pitchRowIndexMap.get(ev.midi);
+        if (rowIdx === undefined) continue;
         const noteTop = rowIdx * rowHeight + 2;
         const noteBot = noteTop + rowHeight - 4;
         const noteLeft = ev.startTick * pxPerTick;
@@ -1065,15 +1168,15 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   };
 
   const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (suppressClickRef.current) return;
+    if (suppressClickRef.current || spaceHeldRef.current) return;
     if ((e.target as HTMLElement).closest('[data-note-id]')) return;
     const el = gridRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const relX = Math.max(0, Math.min(rect.width - 1, e.clientX - rect.left));
     const relY = Math.max(0, Math.min(rect.height - 1, e.clientY - rect.top));
-    const rowIdx = Math.floor(relY / rowHeight);
-    const midi = Math.max(minMidi, Math.min(maxMidi, maxMidi - rowIdx));
+    const rowIdx = Math.max(0, Math.min(pitchRows.length - 1, Math.floor(relY / rowHeight)));
+    const midi = pitchRows[rowIdx] ?? 60;
     const rawTick = relX / pxPerTick;
     const startTick = snapEnabled
       ? Math.floor(rawTick / quantizeTicks) * quantizeTicks
@@ -1230,8 +1333,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               {isFa
-                ? 'روی فضای خالی بکشید تا چند نت را گروهی انتخاب کنید · کلیک راست روی صفحه خالی = ۴ آکورد پیشنهادی هوشمند · نوار پایین برای تنظیم شدت هر نت.'
-                : 'Drag empty grid to box-select · Right-click empty grid for 4 smart AI chords · Drag bars below to edit velocity.'}
+                ? 'کلیک راست روی نت = حذف · Shift + کلیک راست = ۴ آکورد هوشمند · کلیک وسط موس یا Space+درگ = جابه‌جایی · Ctrl/Alt/Shift + اسکرول = زوم و حرکت.'
+                : 'Right-click note = delete · Shift + right-click = 4 AI chords · Middle-drag or Space+drag = pan · Ctrl/Alt/Shift + wheel = zoom & scroll.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1414,6 +1517,23 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                 ))}
               </select>
             )}
+            <button
+              type="button"
+              onClick={() => setScaleOnlyFold((v) => !v)}
+              disabled={!scalePcs || scalePcs.size === 0}
+              title={
+                isFa
+                  ? 'مخفی کردن ردیف نت‌های خارج از گام (شبیه Fold در Ableton)'
+                  : 'Hide out-of-scale rows (Ableton Fold mode)'
+              }
+              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors disabled:opacity-40 ${
+                scaleOnlyFold && scalePcs && scalePcs.size > 0
+                  ? 'bg-purple-600 border-purple-700 text-white shadow-sm'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/12 text-slate-700 dark:text-slate-300 hover:border-purple-400'
+              }`}
+            >
+              {isFa ? 'فقط گام' : 'Fold'}
+            </button>
           </div>
 
           {/* Live Coordinates, Tempo & Swing */}
@@ -1451,17 +1571,18 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
               <input
                 type="range"
                 min={0}
-                max={75}
+                max={100}
                 step={1}
                 value={rollSwing}
                 onChange={(e) => {
                   const val = Number(e.target.value);
                   setRollSwing(val);
+                  rollSwingRef.current = val;
                   onChangeSwingPct?.(val);
                 }}
                 className="w-16 accent-[#EC4899]"
               />
-              <span className="font-mono font-semibold text-[#DB2777] dark:text-[#F472B6] w-8 text-end">
+              <span className="font-mono font-semibold text-[#DB2777] dark:text-[#F472B6] w-9 text-end">
                 {rollSwing}%
               </span>
             </label>
@@ -1504,34 +1625,69 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
             </button>
           </div>
 
-          {/* Zoom & MIDI Length Controls */}
+          {/* Zoom, Octave Range & Extended MIDI Length Controls */}
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-white/10 pt-2 w-full justify-between">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                {isFa ? 'مدت پیانو رول:' : 'Length:'}
-              </span>
-              <select
-                aria-label={isFa ? 'مدت پیانو رول بر حسب میزان' : 'MIDI length in bars'}
-                value={rollBarsLength}
-                onChange={(e) => setRollBarsLength(Number(e.target.value))}
-                className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-[#0369A1] dark:text-[#38BDF8] font-semibold rounded-lg px-2 py-0.5 text-[11px]"
-              >
-                {[1, 2, 4, 8, 12, 16, 24, 32, 64].map((b) => (
-                  <option key={b} value={b} className="bg-white text-slate-900 dark:bg-[#0D1322] dark:text-slate-100">
-                    {isFa ? `${b} میزان` : `${b} bars`}
-                  </option>
-                ))}
-              </select>
-              <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums" dir="ltr">
-                ({formatTimeSec(totalDurationSec)})
-              </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  {isFa ? 'مدت:' : 'Length:'}
+                </span>
+                <select
+                  aria-label={isFa ? 'مدت پیانو رول بر حسب میزان' : 'MIDI length in bars'}
+                  value={[1, 2, 4, 8, 12, 16, 24, 32, 64, 128, 256].includes(rollBarsLength) ? rollBarsLength : 'custom'}
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') setRollBarsLength(Number(e.target.value));
+                  }}
+                  className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-[#0369A1] dark:text-[#38BDF8] font-semibold rounded-lg px-2 py-0.5 text-[11px]"
+                >
+                  {[1, 2, 4, 8, 12, 16, 24, 32, 64, 128, 256].map((b) => (
+                    <option key={b} value={b} className="bg-white text-slate-900 dark:bg-[#0D1322] dark:text-slate-100">
+                      {isFa ? `${b} میزان` : `${b} bars`}
+                    </option>
+                  ))}
+                  {![1, 2, 4, 8, 12, 16, 24, 32, 64, 128, 256].includes(rollBarsLength) && (
+                    <option value="custom">{isFa ? `${rollBarsLength} میزان` : `${rollBarsLength} bars`}</option>
+                  )}
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={512}
+                  aria-label={isFa ? 'تعداد دلخواه میزان' : 'Custom bars'}
+                  value={rollBarsLength}
+                  onChange={(e) => setRollBarsLength(Math.max(1, Math.min(512, Number(e.target.value) || 4)))}
+                  className="w-14 bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 rounded-lg px-1.5 py-0.5 font-mono text-[11px] text-slate-900 dark:text-slate-100"
+                />
+                <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums" dir="ltr">
+                  ({formatTimeSec(totalDurationSec)})
+                </span>
+              </div>
+
+              <label className="flex items-center gap-1 text-[11px] text-slate-700 dark:text-slate-300">
+                <span className="font-semibold">{isFa ? 'اکتاو:' : 'Oct:'}</span>
+                <select
+                  aria-label={isFa ? 'محدوده اکتاو نمایشی' : 'Visible octave range'}
+                  value={octaveRange}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setOctaveRange(v === 'auto' ? 'auto' : (Number(v) as 2 | 3 | 4 | 5));
+                  }}
+                  className="bg-white dark:bg-black/60 border border-slate-300 dark:border-white/15 text-slate-900 dark:text-slate-100 font-semibold rounded-lg px-1.5 py-0.5 text-[11px]"
+                >
+                  <option value="auto">{isFa ? 'خودکار' : 'Auto'}</option>
+                  <option value={2}>{isFa ? '۲ اکتاو' : '2 oct'}</option>
+                  <option value={3}>{isFa ? '۳ اکتاو' : '3 oct'}</option>
+                  <option value={4}>{isFa ? '۴ اکتاو' : '4 oct'}</option>
+                  <option value={5}>{isFa ? '۵ اکتاو' : '5 oct'}</option>
+                </select>
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setZoomX((z) => Math.max(0.45, Math.round((z - 0.15) * 100) / 100))}
+                  onClick={() => setZoomX((z) => Math.max(0.35, Math.round((z - 0.15) * 100) / 100))}
                   className="glass-btn p-1 rounded-md text-slate-700 dark:text-slate-200"
                   title={isFa ? 'کوچک‌نمایی افقی' : 'Zoom out'}
                 >
@@ -1540,8 +1696,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                 <input
                   type="range"
                   aria-label={isFa ? 'زوم افقی' : 'Horizontal zoom'}
-                  min={0.45}
-                  max={2.4}
+                  min={0.35}
+                  max={3.0}
                   step={0.05}
                   value={zoomX}
                   onChange={(e) => setZoomX(Number(e.target.value))}
@@ -1549,7 +1705,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => setZoomX((z) => Math.min(2.4, Math.round((z + 0.15) * 100) / 100))}
+                  onClick={() => setZoomX((z) => Math.min(3.0, Math.round((z + 0.15) * 100) / 100))}
                   className="glass-btn p-1 rounded-md text-slate-700 dark:text-slate-200"
                   title={isFa ? 'بزرگ‌نمایی افقی' : 'Zoom in'}
                 >
@@ -1581,8 +1737,13 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
         <div
           ref={scrollContainerRef}
           dir="ltr"
-          style={{ maxHeight: `${rollViewportHeight}px` }}
-          className="overflow-auto"
+          onScroll={(e) => {
+            if (velocityScrollRef.current) {
+              velocityScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+            }
+          }}
+          style={{ height: `${rollViewportHeight}px` }}
+          className={`overflow-auto ${isPanning ? 'cursor-grabbing' : ''}`}
         >
           <div className="flex" style={{ width: `${gridWidthPx + 64}px` }}>
             {/* Sticky Piano Key Column */}
@@ -1737,8 +1898,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
 
                 {/* Luxury Blue -> Pink MIDI Notes (crisp white text on both Light & Dark!) */}
                 {events.map((ev) => {
-                  const rowIdx = maxMidi - ev.midi;
-                  if (rowIdx < 0 || rowIdx >= pitchRows.length) return null;
+                  const rowIdx = pitchRowIndexMap.get(ev.midi);
+                  if (rowIdx === undefined) return null;
                   const leftPct = (ev.startTick / effectiveTicks) * 100;
                   const widthPct = Math.max(0.85, (ev.durationTick / effectiveTicks) * 100);
                   const isSelected = selectedIds.has(ev.id);
@@ -1801,8 +1962,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                 {/* Live Recording Notes */}
                 {rollRecording &&
                   liveHeldNotes.map((h) => {
-                    const rowIdx = maxMidi - h.midi;
-                    if (rowIdx < 0 || rowIdx >= pitchRows.length) return null;
+                    const rowIdx = pitchRowIndexMap.get(h.midi);
+                    if (rowIdx === undefined) return null;
                     const leftPct = (h.startTick / effectiveTicks) * 100;
                     const durTicks = Math.max(80, playheadTick - h.startTick);
                     const widthPct = Math.max(0.8, (durTicks / effectiveTicks) * 100);
@@ -1832,118 +1993,11 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                   }`}
                 />
               </div>
-
-              {/* Resizable Splitter Handle for Velocity Lane */}
-              <div
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  panelResizeRef.current = {
-                    target: 'velocity',
-                    startY: e.clientY,
-                    startH: velocityHeight,
-                  };
-                }}
-                title={isFa ? 'بکشید تا ارتفاع بخش ولاسیتی تغییر کند' : 'Drag to resize velocity lane height'}
-                className="h-2.5 border-t-2 border-slate-300 dark:border-white/20 bg-slate-200/90 dark:bg-[#131B2E] hover:bg-purple-200 dark:hover:bg-purple-500/35 cursor-ns-resize flex items-center justify-center select-none transition-colors"
-              >
-                <span className="w-10 h-0.5 rounded-full bg-slate-500/70 dark:bg-white/40" />
-              </div>
-
-              {/* Synchronized Interactive Velocity Lane (Resizable Height) */}
-              <div
-                style={{ height: `${velocityHeight}px` }}
-                className="relative bg-slate-50 dark:bg-[#0B101C] select-none"
-                onPointerMove={(e) => {
-                  const d = velDragRef.current;
-                  if (!d) return;
-                  const ratio = 1 - Math.max(0, Math.min(1, (e.clientY - d.topY) / d.height));
-                  const nextVel = Math.max(1, Math.min(127, Math.round(1 + ratio * 126)));
-                  onUpdateEvents(
-                    eventsRef.current.map((n) => (n.id === d.noteId ? { ...n, velocity: nextVel } : n))
-                  );
-                }}
-                onPointerUp={() => {
-                  velDragRef.current = null;
-                }}
-                onPointerLeave={() => {
-                  velDragRef.current = null;
-                }}
-              >
-                {/* Guide lines at 100%, 66%, 33% */}
-                <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-slate-300/70 dark:border-white/10 pointer-events-none" />
-                <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-slate-300/70 dark:border-white/10 pointer-events-none" />
-                {Array.from({ length: totalBeats }, (_, b) => (
-                  <div
-                    key={b}
-                    style={{ left: `${(b / totalBeats) * 100}%` }}
-                    className={`absolute inset-y-0 border-l pointer-events-none ${
-                      b % Math.round(beatsPerBar) === 0
-                        ? 'border-slate-400/70 dark:border-white/22'
-                        : 'border-slate-200/80 dark:border-white/[0.06]'
-                    }`}
-                  />
-                ))}
-                {events.map((ev) => {
-                  const leftPct = (ev.startTick / effectiveTicks) * 100;
-                  const hPct = Math.max(8, Math.round((ev.velocity / 127) * 100));
-                  const isSelected = selectedIds.has(ev.id);
-                  return (
-                    <div
-                      key={`vel-${ev.id}`}
-                      role="slider"
-                      aria-label={`${ev.noteLabel} velocity`}
-                      aria-valuemin={1}
-                      aria-valuemax={127}
-                      aria-valuenow={ev.velocity}
-                      style={{ left: `${leftPct}%` }}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        pushUndoSnapshot();
-                        const laneRect = e.currentTarget.parentElement?.getBoundingClientRect();
-                        if (!laneRect) return;
-                        velDragRef.current = {
-                          noteId: ev.id,
-                          topY: laneRect.top + 4,
-                          height: laneRect.height - 8,
-                        };
-                        setSelectedIds(new Set([ev.id]));
-                        const ratio = 1 - Math.max(0, Math.min(1, (e.clientY - (laneRect.top + 4)) / (laneRect.height - 8)));
-                        const nextVel = Math.max(1, Math.min(127, Math.round(1 + ratio * 126)));
-                        onUpdateEvents(
-                          eventsRef.current.map((n) => (n.id === ev.id ? { ...n, velocity: nextVel } : n))
-                        );
-                      }}
-                      title={`${ev.noteLabel} · ${t.velLabel} ${ev.velocity}`}
-                      className="absolute bottom-1 top-1 w-2.5 -ml-1 flex flex-col justify-end cursor-ns-resize group"
-                    >
-                      <div
-                        style={{ height: `${hPct}%` }}
-                        className={`w-1.5 mx-auto rounded-t-full transition-colors ${
-                          isSelected
-                            ? 'bg-gradient-to-t from-[#0369A1] to-[#EC4899] ring-1 ring-slate-900 dark:ring-white'
-                            : 'bg-gradient-to-t from-[#0284C7] to-[#DB2777] opacity-80 group-hover:opacity-100'
-                        }`}
-                      />
-                    </div>
-                  );
-                })}
-                <span className="sr-only">Velocity Lane</span>
-              </div>
             </div>
-          </div>
-
-          {/* Sticky Velocity Label Row */}
-          <div className="flex items-center justify-between px-3 py-1.5 bg-slate-100/90 dark:bg-[#0E1422] border-t border-slate-300 dark:border-white/12 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
-            <span>{isFa ? 'نوار شدت (ولاسیتی) — هر میله را بالا یا پایین بکشید' : 'Velocity Lane — drag any bar up/down (1–127)'}</span>
-            {selectedNote && (
-              <span className="font-mono text-[#0369A1] dark:text-[#38BDF8]">
-                {selectedNote.noteLabel}: {selectedNote.velocity}
-              </span>
-            )}
           </div>
         </div>
 
-        {/* Bottom Resize Handle for Piano Roll Window Height */}
+        {/* Bottom Resize Handle for Piano Roll Grid Height (cleanly above Velocity Lane) */}
         <div
           onPointerDown={(e) => {
             e.preventDefault();
@@ -1953,10 +2007,135 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
               startH: rollViewportHeight,
             };
           }}
-          title={isFa ? 'بکشید تا ارتفاع پنجره پیانو رول تغییر کند' : 'Drag to resize piano roll window height'}
-          className="h-3 bg-slate-100 dark:bg-[#0E1422] hover:bg-purple-100 dark:hover:bg-purple-500/25 border-t border-slate-300 dark:border-white/12 cursor-ns-resize flex items-center justify-center gap-1 select-none transition-colors"
+          title={isFa ? 'بکشید تا ارتفاع پنجره پیانو رول تغییر کند' : 'Drag to resize piano roll grid height'}
+          className="h-3 bg-slate-100 dark:bg-[#0E1422] hover:bg-purple-100 dark:hover:bg-purple-500/25 border-t border-slate-300 dark:border-white/15 cursor-ns-resize flex items-center justify-center gap-1 select-none transition-colors shrink-0"
         >
           <span className="w-12 h-1 rounded-full bg-slate-400 dark:bg-white/30" />
+        </div>
+
+        {/* Standalone Resizable Velocity Lane Splitter (zero overlap with grid viewport) */}
+        <div
+          onPointerDown={(e) => {
+            e.preventDefault();
+            panelResizeRef.current = {
+              target: 'velocity',
+              startY: e.clientY,
+              startH: velocityHeight,
+            };
+          }}
+          title={isFa ? 'بکشید تا ارتفاع بخش ولاسیتی تغییر کند' : 'Drag to resize velocity lane height'}
+          className="h-2.5 border-t border-slate-300 dark:border-white/20 bg-slate-200/90 dark:bg-[#131B2E] hover:bg-purple-200 dark:hover:bg-purple-500/35 cursor-ns-resize flex items-center justify-center select-none transition-colors shrink-0"
+        >
+          <span className="w-10 h-0.5 rounded-full bg-slate-500/70 dark:bg-white/40" />
+        </div>
+
+        {/* Standalone Synced Velocity Lane (sits cleanly BELOW the grid viewport) */}
+        <div dir="ltr" className="flex shrink-0 bg-slate-50 dark:bg-[#0B101C]">
+          <div className="w-16 shrink-0 border-r border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0E1422] flex flex-col items-center justify-center text-[9px] font-mono font-bold text-slate-600 dark:text-slate-400 select-none">
+            <span>VEL</span>
+            {selectedNote && (
+              <span className="text-[#0369A1] dark:text-[#38BDF8] mt-0.5">{selectedNote.velocity}</span>
+            )}
+          </div>
+          <div
+            ref={velocityScrollRef}
+            onScroll={(e) => {
+              if (scrollContainerRef.current && Math.abs(scrollContainerRef.current.scrollLeft - e.currentTarget.scrollLeft) > 1) {
+                scrollContainerRef.current.scrollLeft = e.currentTarget.scrollLeft;
+              }
+            }}
+            className="flex-1 overflow-x-auto overflow-y-hidden"
+          >
+            <div
+              style={{ width: `${gridWidthPx}px`, height: `${velocityHeight}px` }}
+              className="relative bg-slate-50 dark:bg-[#0B101C] select-none"
+              onPointerMove={(e) => {
+                const d = velDragRef.current;
+                if (!d) return;
+                const ratio = 1 - Math.max(0, Math.min(1, (e.clientY - d.topY) / d.height));
+                const nextVel = Math.max(1, Math.min(127, Math.round(1 + ratio * 126)));
+                onUpdateEvents(
+                  eventsRef.current.map((n) => (n.id === d.noteId ? { ...n, velocity: nextVel } : n))
+                );
+              }}
+              onPointerUp={() => {
+                velDragRef.current = null;
+              }}
+              onPointerLeave={() => {
+                velDragRef.current = null;
+              }}
+            >
+              {/* Guide lines at 100%, 66%, 33% */}
+              <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-slate-300/70 dark:border-white/10 pointer-events-none" />
+              <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-slate-300/70 dark:border-white/10 pointer-events-none" />
+              {Array.from({ length: totalBeats }, (_, b) => (
+                <div
+                  key={b}
+                  style={{ left: `${(b / totalBeats) * 100}%` }}
+                  className={`absolute inset-y-0 border-l pointer-events-none ${
+                    b % Math.round(beatsPerBar) === 0
+                      ? 'border-slate-400/70 dark:border-white/22'
+                      : 'border-slate-200/80 dark:border-white/[0.06]'
+                  }`}
+                />
+              ))}
+              {events.map((ev) => {
+                const leftPct = (ev.startTick / effectiveTicks) * 100;
+                const hPct = Math.max(8, Math.round((ev.velocity / 127) * 100));
+                const isSelected = selectedIds.has(ev.id);
+                return (
+                  <div
+                    key={`vel-${ev.id}`}
+                    role="slider"
+                    aria-label={`${ev.noteLabel} velocity`}
+                    aria-valuemin={1}
+                    aria-valuemax={127}
+                    aria-valuenow={ev.velocity}
+                    style={{ left: `${leftPct}%` }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      pushUndoSnapshot();
+                      const laneRect = e.currentTarget.parentElement?.getBoundingClientRect();
+                      if (!laneRect) return;
+                      velDragRef.current = {
+                        noteId: ev.id,
+                        topY: laneRect.top + 4,
+                        height: laneRect.height - 8,
+                      };
+                      setSelectedIds(new Set([ev.id]));
+                      const ratio = 1 - Math.max(0, Math.min(1, (e.clientY - (laneRect.top + 4)) / (laneRect.height - 8)));
+                      const nextVel = Math.max(1, Math.min(127, Math.round(1 + ratio * 126)));
+                      onUpdateEvents(
+                        eventsRef.current.map((n) => (n.id === ev.id ? { ...n, velocity: nextVel } : n))
+                      );
+                    }}
+                    title={`${ev.noteLabel} · ${t.velLabel} ${ev.velocity}`}
+                    className="absolute bottom-1 top-1 w-2.5 -ml-1 flex flex-col justify-end cursor-ns-resize group"
+                  >
+                    <div
+                      style={{ height: `${hPct}%` }}
+                      className={`w-1.5 mx-auto rounded-t-full transition-colors ${
+                        isSelected
+                          ? 'bg-gradient-to-t from-[#0369A1] to-[#EC4899] ring-1 ring-slate-900 dark:ring-white'
+                          : 'bg-gradient-to-t from-[#0284C7] to-[#DB2777] opacity-80 group-hover:opacity-100'
+                      }`}
+                    />
+                  </div>
+                );
+              })}
+              <span className="sr-only">Velocity Lane</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Velocity Caption Row */}
+        <div className="flex items-center justify-between px-3 py-1.5 bg-slate-100/90 dark:bg-[#0E1422] border-t border-slate-300 dark:border-white/12 text-[10px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">
+          <span>{isFa ? 'نوار شدت (ولاسیتی) — هر میله را بالا یا پایین بکشید' : 'Velocity Lane — drag any bar up/down (1–127)'}</span>
+          {selectedNote && (
+            <span className="font-mono text-[#0369A1] dark:text-[#38BDF8]">
+              {selectedNote.noteLabel}: {selectedNote.velocity}
+            </span>
+          )}
         </div>
         </div>
 

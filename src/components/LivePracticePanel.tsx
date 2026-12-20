@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Keyboard,
   Music2,
   Pause,
@@ -13,6 +14,10 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import {
+  analyzeAudioFileOffline,
+  type AudioAnalysisResult,
+} from '../audio/audioAnalyzer.ts';
 import { buildChordVoicing, CHORD_LIBRARY, formatChordSymbol } from '../theory/chords.ts';
 import {
   matchPlayedNotesToTarget,
@@ -172,16 +177,34 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
   const chordMissFlagRef = useRef<boolean>(false);
   const lockedAdvanceRef = useRef<boolean>(false);
 
-  // Backing Track Audio Player for Practicing Over Music
+  // Backing Track Audio Player with Waveform, Auto-Analysis (BPM/Key) & A-B Region Loop
   const [backingName, setBackingName] = useState<string | null>(null);
   const [backingPlaying, setBackingPlaying] = useState<boolean>(false);
   const [backingLoop, setBackingLoop] = useState<boolean>(true);
   const [backingVolume, setBackingVolume] = useState<number>(0.65);
   const [backingTime, setBackingTime] = useState<number>(0);
   const [backingDuration, setBackingDuration] = useState<number>(0);
+  const [backingAnalyzing, setBackingAnalyzing] = useState<boolean>(false);
+  const [backingAnalysis, setBackingAnalysis] = useState<AudioAnalysisResult | null>(null);
+  const [backingError, setBackingError] = useState<string | null>(null);
+  const [loopStart, setLoopStart] = useState<number | null>(null);
+  const [loopEnd, setLoopEnd] = useState<number | null>(null);
+  const [loopActive, setLoopActive] = useState<boolean>(false);
   const backingAudioRef = useRef<HTMLAudioElement | null>(null);
   const backingUrlRef = useRef<string | null>(null);
   const backingInputRef = useRef<HTMLInputElement | null>(null);
+  const waveRef = useRef<HTMLDivElement | null>(null);
+  const waveDragRef = useRef<{ startSec: number; curSec: number; dragged: boolean } | null>(null);
+  const backingLoadTokenRef = useRef<number>(0);
+  const loopBoundsRef = useRef<{ start: number | null; end: number | null; active: boolean }>({
+    start: null,
+    end: null,
+    active: false,
+  });
+
+  useEffect(() => {
+    loopBoundsRef.current = { start: loopStart, end: loopEnd, active: loopActive };
+  }, [loopStart, loopEnd, loopActive]);
 
   useEffect(() => {
     return () => {
@@ -189,8 +212,31 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
     };
   }, []);
 
+  // Tight requestAnimationFrame A-B region loop enforcer while backing track plays
+  useEffect(() => {
+    if (!backingPlaying) return;
+    let rafId = 0;
+    const tick = () => {
+      const el = backingAudioRef.current;
+      if (el && !el.paused) {
+        const cur = el.currentTime;
+        const { start, end, active } = loopBoundsRef.current;
+        if (active && start !== null && end !== null && end > start + 0.15 && cur >= end) {
+          el.currentTime = start;
+          setBackingTime(start);
+        } else {
+          setBackingTime(cur);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [backingPlaying]);
+
   const handleLoadBackingTrack = (file: File | undefined) => {
     if (!file) return;
+    const token = ++backingLoadTokenRef.current;
     if (backingUrlRef.current) URL.revokeObjectURL(backingUrlRef.current);
     const url = URL.createObjectURL(file);
     backingUrlRef.current = url;
@@ -198,15 +244,42 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
     setBackingPlaying(false);
     setBackingTime(0);
     setBackingDuration(0);
+    setBackingAnalysis(null);
+    setBackingError(null);
+    setLoopStart(null);
+    setLoopEnd(null);
+    setLoopActive(false);
     if (backingAudioRef.current) {
       backingAudioRef.current.src = url;
       backingAudioRef.current.volume = backingVolume;
       backingAudioRef.current.loop = backingLoop;
       backingAudioRef.current.load();
     }
+    setBackingAnalyzing(true);
+    void analyzeAudioFileOffline(file)
+      .then((res) => {
+        if (backingLoadTokenRef.current !== token) return;
+        setBackingAnalysis(res);
+        setBackingAnalyzing(false);
+      })
+      .catch((err) => {
+        if (backingLoadTokenRef.current !== token) return;
+        const msg = err instanceof Error ? err.message : '';
+        setBackingAnalyzing(false);
+        setBackingError(
+          msg === 'DURATION_EXCEEDED'
+            ? isFa
+              ? 'مدت فایل بیشتر از ۹ دقیقه است؛ پخش فعال است اما تحلیل خودکار انجام نشد.'
+              : 'File exceeds 9:00; playback works without auto-analysis.'
+            : isFa
+            ? 'تحلیل خودکار این فایل صوتی ممکن نشد.'
+            : 'Could not auto-analyze this audio file.'
+        );
+      });
   };
 
   const handleClearBackingTrack = () => {
+    backingLoadTokenRef.current++;
     if (backingAudioRef.current) {
       backingAudioRef.current.pause();
       backingAudioRef.current.removeAttribute('src');
@@ -220,6 +293,18 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
     setBackingPlaying(false);
     setBackingTime(0);
     setBackingDuration(0);
+    setBackingAnalysis(null);
+    setBackingAnalyzing(false);
+    setBackingError(null);
+    setLoopStart(null);
+    setLoopEnd(null);
+    setLoopActive(false);
+  };
+
+  const handleClearLoopRegion = () => {
+    setLoopStart(null);
+    setLoopEnd(null);
+    setLoopActive(false);
   };
 
   const fmtAudioTime = (sec: number) => {
@@ -227,6 +312,14 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const secFromPointer = (clientX: number): number => {
+    const el = waveRef.current;
+    if (!el || backingDuration <= 0) return 0;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    return ratio * backingDuration;
   };
 
   const currentTarget = isRunning ? queue[currentIdx] ?? null : null;
@@ -443,14 +536,34 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Backing Audio Track Player for Practicing MIDI / Keyboard Over Music */}
-      <section className="liquid-glass rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      {/* Backing Audio Track Waveform Player with Auto Analysis & A–B Region Loop */}
+      <section className="liquid-glass rounded-2xl px-4 py-3.5 flex flex-col gap-3 text-xs">
         <audio
           ref={backingAudioRef}
           className="hidden"
-          onTimeUpdate={(e) => setBackingTime(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            const cur = el.currentTime;
+            if (
+              loopActive &&
+              loopStart !== null &&
+              loopEnd !== null &&
+              loopEnd > loopStart + 0.15 &&
+              cur >= loopEnd
+            ) {
+              el.currentTime = loopStart;
+              setBackingTime(loopStart);
+              return;
+            }
+            setBackingTime(cur);
+          }}
           onLoadedMetadata={(e) => setBackingDuration(e.currentTarget.duration || 0)}
           onEnded={() => {
+            if (loopActive && loopStart !== null && backingAudioRef.current) {
+              backingAudioRef.current.currentTime = loopStart;
+              void backingAudioRef.current.play().catch(() => setBackingPlaying(false));
+              return;
+            }
             if (!backingLoop) setBackingPlaying(false);
           }}
         />
@@ -465,139 +578,340 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
           }}
         />
 
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Music2 className="w-4 h-4 text-[#0369A1] dark:text-[#38BDF8] shrink-0" />
-          <div className="min-w-0">
-            <div className="font-bold text-slate-900 dark:text-slate-100 truncate max-w-[260px]">
-              {backingName
-                ? backingName
-                : isFa
-                ? 'پخش موزیک همراه برای تمرین زنده'
-                : 'Backing Audio Track for Practice'}
+        {/* Top Row: Track Name, Auto-Detected BPM/Key Badges & Transport */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <Music2 className="w-4 h-4 text-[#0369A1] dark:text-[#38BDF8] shrink-0" />
+            <div className="min-w-0">
+              <div className="font-bold text-slate-900 dark:text-slate-100 truncate max-w-[260px]">
+                {backingName
+                  ? backingName
+                  : isFa
+                  ? 'پخش موزیک همراه برای تمرین زنده'
+                  : 'Backing Audio Track for Practice'}
+              </div>
+              {!backingName && (
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                  {isFa
+                    ? 'فایل صوتی را انتخاب کنید تا شکل موج، تمپو، گام و حلقه تکرار A–B فعال شود'
+                    : 'Load any audio track to view its waveform, auto-detected BPM/Key, and A–B region loop'}
+                </div>
+              )}
             </div>
-            {!backingName && (
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isFa
-                  ? 'یک فایل صوتی انتخاب کنید تا همراه با آن روی کیبورد یا میدی کنترلر تمرین کنید'
-                  : 'Load any audio song to play MIDI or keyboard along with it'}
+
+            {backingAnalyzing && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-[#38BDF8]/15 border border-[#0369A1]/35 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#38BDF8] font-semibold">
+                <Activity className="w-3.5 h-3.5 animate-pulse" />
+                <span>{isFa ? 'در حال تحلیل...' : 'Analyzing...'}</span>
+              </span>
+            )}
+
+            {backingAnalysis && (
+              <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                <span
+                  dir="ltr"
+                  className="px-2.5 py-1 rounded-lg bg-pink-100 dark:bg-[#EC4899]/18 border border-[#BE185D]/35 dark:border-[#EC4899]/45 text-[#BE185D] dark:text-[#F472B6] font-mono font-bold"
+                >
+                  {backingAnalysis.bpm} BPM
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-[#38BDF8]/18 border border-[#0369A1]/35 dark:border-[#38BDF8]/45 text-[#0369A1] dark:text-[#38BDF8] font-bold">
+                  {isFa
+                    ? backingAnalysis.primaryKey.keyNameFa
+                    : backingAnalysis.primaryKey.keyNameEn}
+                </span>
+                <span
+                  dir="ltr"
+                  className="px-2 py-1 rounded-lg bg-purple-100 dark:bg-purple-500/20 border border-purple-500/35 text-purple-800 dark:text-purple-200 font-mono font-bold"
+                >
+                  {backingAnalysis.primaryKey.camelotCode} / {backingAnalysis.primaryKey.openKeyCode}
+                </span>
               </div>
             )}
           </div>
-        </div>
 
-        {backingName ? (
-          <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
-            <button
-              type="button"
-              onClick={() => {
-                const el = backingAudioRef.current;
-                if (!el) return;
-                if (backingPlaying) {
-                  el.pause();
+          {backingName ? (
+            <div className="flex flex-wrap items-center gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  const el = backingAudioRef.current;
+                  if (!el) return;
+                  if (backingPlaying) {
+                    el.pause();
+                    setBackingPlaying(false);
+                  } else {
+                    if (
+                      loopActive &&
+                      loopStart !== null &&
+                      loopEnd !== null &&
+                      (el.currentTime < loopStart || el.currentTime >= loopEnd)
+                    ) {
+                      el.currentTime = loopStart;
+                    }
+                    void el.play().then(() => setBackingPlaying(true)).catch(() => setBackingPlaying(false));
+                  }
+                }}
+                className="glass-btn-neon px-3 py-1.5 rounded-xl font-semibold inline-flex items-center gap-1"
+              >
+                {backingPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{backingPlaying ? (isFa ? 'مکث' : 'Pause') : isFa ? 'پخش' : 'Play'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const el = backingAudioRef.current;
+                  const target = loopActive && loopStart !== null ? loopStart : 0;
+                  if (el) {
+                    el.pause();
+                    el.currentTime = target;
+                  }
                   setBackingPlaying(false);
-                } else {
-                  void el.play().then(() => setBackingPlaying(true)).catch(() => setBackingPlaying(false));
-                }
-              }}
-              className="glass-btn-neon px-3 py-1.5 rounded-xl font-semibold inline-flex items-center gap-1"
-            >
-              {backingPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              <span>{backingPlaying ? (isFa ? 'مکث' : 'Pause') : isFa ? 'پخش' : 'Play'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const el = backingAudioRef.current;
-                if (el) {
-                  el.pause();
-                  el.currentTime = 0;
-                }
-                setBackingPlaying(false);
-                setBackingTime(0);
-              }}
-              className="glass-btn p-1.5 rounded-xl text-slate-700 dark:text-slate-200"
-              title={isFa ? 'توقف و بازگشت به ابتدا' : 'Stop'}
-            >
-              <Square className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !backingLoop;
-                setBackingLoop(next);
-                if (backingAudioRef.current) backingAudioRef.current.loop = next;
-              }}
-              className={`p-1.5 rounded-xl border ${
-                backingLoop
-                  ? 'bg-[#EC4899]/18 border-[#DB2777]/50 text-[#DB2777] dark:text-[#F472B6]'
-                  : 'glass-btn text-slate-600 dark:text-slate-400'
-              }`}
-              title={isFa ? 'تکرار خودکار' : 'Loop'}
-            >
-              <Repeat className="w-3.5 h-3.5" />
-            </button>
-            <div className="flex items-center gap-1.5 min-w-[140px] flex-1 max-w-[240px]" dir="ltr">
-              <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400 tabular-nums w-9">
-                {fmtAudioTime(backingTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, backingDuration)}
-                step={0.1}
-                value={Math.min(backingTime, Math.max(1, backingDuration))}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setBackingTime(val);
-                  if (backingAudioRef.current) backingAudioRef.current.currentTime = val;
+                  setBackingTime(target);
                 }}
-                className="flex-1 accent-[#0369A1] dark:accent-[#38BDF8]"
-              />
-              <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400 tabular-nums w-9">
-                {fmtAudioTime(backingDuration)}
-              </span>
+                className="glass-btn p-1.5 rounded-xl text-slate-700 dark:text-slate-200"
+                title={isFa ? 'توقف و بازگشت به ابتدا' : 'Stop'}
+              >
+                <Square className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !backingLoop;
+                  setBackingLoop(next);
+                  if (backingAudioRef.current) backingAudioRef.current.loop = next;
+                }}
+                className={`p-1.5 rounded-xl border ${
+                  backingLoop
+                    ? 'bg-[#EC4899]/18 border-[#DB2777]/50 text-[#DB2777] dark:text-[#F472B6]'
+                    : 'glass-btn text-slate-600 dark:text-slate-400'
+                }`}
+                title={isFa ? 'تکرار خودکار کل آهنگ' : 'Loop full track'}
+              >
+                <Repeat className="w-3.5 h-3.5" />
+              </button>
+              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-400" title={isFa ? 'ولوم موزیک همراه' : 'Backing volume'}>
+                <Volume2 className="w-3.5 h-3.5" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={backingVolume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setBackingVolume(v);
+                    if (backingAudioRef.current) backingAudioRef.current.volume = v;
+                  }}
+                  className="w-16 accent-[#EC4899]"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => backingInputRef.current?.click()}
+                className="glass-btn px-2.5 py-1.5 rounded-xl font-semibold text-slate-700 dark:text-slate-200"
+              >
+                {isFa ? 'تعویض' : 'Change'}
+              </button>
+              <button
+                type="button"
+                onClick={handleClearBackingTrack}
+                className="p-1.5 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-700 dark:text-rose-300"
+                title={isFa ? 'حذف موزیک' : 'Remove track'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <label className="flex items-center gap-1 text-slate-600 dark:text-slate-400" title={isFa ? 'ولوم موزیک همراه' : 'Backing volume'}>
-              <Volume2 className="w-3.5 h-3.5" />
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={backingVolume}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setBackingVolume(v);
-                  if (backingAudioRef.current) backingAudioRef.current.volume = v;
-                }}
-                className="w-16 accent-[#EC4899]"
-              />
-            </label>
+          ) : (
             <button
               type="button"
               onClick={() => backingInputRef.current?.click()}
-              className="glass-btn px-2.5 py-1.5 rounded-xl font-semibold text-slate-700 dark:text-slate-200"
+              className="glass-btn-neon px-3.5 py-1.5 rounded-xl font-semibold inline-flex items-center gap-1.5 shrink-0"
             >
-              {isFa ? 'تعویض' : 'Change'}
+              <Upload className="w-3.5 h-3.5" />
+              <span>{isFa ? 'انتخاب فایل صوتی' : 'Choose Audio File'}</span>
             </button>
-            <button
-              type="button"
-              onClick={handleClearBackingTrack}
-              className="p-1.5 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-700 dark:text-rose-300"
-              title={isFa ? 'حذف موزیک' : 'Remove track'}
+          )}
+        </div>
+
+        {/* Interactive Waveform & A–B Region Loop Bar */}
+        {backingName && (
+          <div className="space-y-2">
+            {backingError && (
+              <div className="text-[11px] text-amber-700 dark:text-amber-300">{backingError}</div>
+            )}
+
+            <div
+              ref={waveRef}
+              dir="ltr"
+              onPointerDown={(e) => {
+                if (e.button !== 0 || backingDuration <= 0) return;
+                const sec = secFromPointer(e.clientX);
+                e.currentTarget.setPointerCapture(e.pointerId);
+                waveDragRef.current = { startSec: sec, curSec: sec, dragged: false };
+              }}
+              onPointerMove={(e) => {
+                const d = waveDragRef.current;
+                if (!d) return;
+                const sec = secFromPointer(e.clientX);
+                if (Math.abs(sec - d.startSec) > Math.max(0.35, backingDuration * 0.006)) {
+                  d.dragged = true;
+                  d.curSec = sec;
+                  const a = Math.min(d.startSec, d.curSec);
+                  const b = Math.max(d.startSec, d.curSec);
+                  setLoopStart(a);
+                  setLoopEnd(b);
+                  setLoopActive(true);
+                }
+              }}
+              onPointerUp={(e) => {
+                const d = waveDragRef.current;
+                if (!d) return;
+                try {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                } catch {
+                  // Ignore
+                }
+                if (!d.dragged) {
+                  setBackingTime(d.startSec);
+                  if (backingAudioRef.current) backingAudioRef.current.currentTime = d.startSec;
+                }
+                waveDragRef.current = null;
+              }}
+              onPointerCancel={() => {
+                waveDragRef.current = null;
+              }}
+              className="relative h-16 flex items-center gap-[2px] cursor-crosshair select-none touch-none px-1 rounded-xl bg-slate-100/95 dark:bg-black/50 border border-slate-300 dark:border-white/15 overflow-hidden"
+              title={
+                isFa
+                  ? 'کلیک برای جابه‌جایی · بکشید تا محدوده لوپ A–B انتخاب شود'
+                  : 'Click to seek · Drag across waveform to set an A–B loop region'
+              }
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
+              {/* Highlighted A–B Loop Overlay */}
+              {loopActive &&
+                loopStart !== null &&
+                loopEnd !== null &&
+                backingDuration > 0 &&
+                loopEnd > loopStart && (
+                  <div
+                    style={{
+                      left: `${(loopStart / backingDuration) * 100}%`,
+                      width: `${((loopEnd - loopStart) / backingDuration) * 100}%`,
+                    }}
+                    className="absolute inset-y-0 bg-gradient-to-r from-[#0369A1]/22 via-[#EC4899]/24 to-[#0369A1]/22 border-x-2 border-[#DB2777] dark:border-[#F472B6] pointer-events-none z-10"
+                  />
+                )}
+
+              {/* Waveform Bars */}
+              {(backingAnalysis?.waveformPeaks?.length
+                ? backingAnalysis.waveformPeaks
+                : Array.from({ length: 84 }, (_, i) => 0.16 + 0.12 * Math.abs(Math.sin(i * 0.45)))
+              ).map((p, idx, arr) => {
+                const pos = idx / arr.length;
+                const progress = backingDuration > 0 ? backingTime / backingDuration : 0;
+                const passed = pos <= progress;
+                return (
+                  <div
+                    key={idx}
+                    style={{ height: `${Math.max(10, Math.round(p * 94))}%` }}
+                    className={`flex-1 rounded-full transition-colors ${
+                      passed
+                        ? 'bg-gradient-to-t from-[#0369A1] to-[#EC4899]'
+                        : 'bg-slate-400/55 dark:bg-white/25'
+                    }`}
+                  />
+                );
+              })}
+
+              {/* Moving Playhead Line */}
+              {backingDuration > 0 && (
+                <div
+                  style={{ left: `${Math.min(100, (backingTime / backingDuration) * 100)}%` }}
+                  className="absolute inset-y-0 w-0.5 bg-[#0369A1] dark:bg-[#38BDF8] shadow-[0_0_8px_rgba(56,189,248,0.85)] pointer-events-none z-20"
+                />
+              )}
+            </div>
+
+            {/* Time Readout & A–B Region Loop Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-2 font-mono text-slate-700 dark:text-slate-300 tabular-nums" dir="ltr">
+                <span>{fmtAudioTime(backingTime)}</span>
+                <span className="opacity-50">/</span>
+                <span>{fmtAudioTime(backingDuration)}</span>
+                {loopActive && loopStart !== null && loopEnd !== null && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#EC4899]/15 text-[#BE185D] dark:text-[#F472B6] font-semibold">
+                    A {fmtAudioTime(loopStart)} → B {fmtAudioTime(loopEnd)}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = backingAudioRef.current?.currentTime ?? backingTime;
+                    setLoopStart(t);
+                    if (loopEnd !== null && loopEnd > t + 0.15) setLoopActive(true);
+                  }}
+                  className={`px-2 py-1 rounded-lg border font-semibold ${
+                    loopStart !== null
+                      ? 'bg-sky-100 dark:bg-[#38BDF8]/18 border-[#0369A1]/45 dark:border-[#38BDF8]/50 text-[#0369A1] dark:text-[#38BDF8]'
+                      : 'glass-btn text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {isFa ? 'نقطه A' : 'Set A'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = backingAudioRef.current?.currentTime ?? backingTime;
+                    const a = loopStart ?? 0;
+                    if (t > a + 0.15) {
+                      setLoopStart(a);
+                      setLoopEnd(t);
+                      setLoopActive(true);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded-lg border font-semibold ${
+                    loopEnd !== null
+                      ? 'bg-pink-100 dark:bg-[#EC4899]/18 border-[#BE185D]/45 dark:border-[#EC4899]/50 text-[#BE185D] dark:text-[#F472B6]'
+                      : 'glass-btn text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {isFa ? 'نقطه B' : 'Set B'}
+                </button>
+                {(loopStart !== null || loopEnd !== null || loopActive) && (
+                  <button
+                    type="button"
+                    onClick={() => setLoopActive((v) => !v)}
+                    disabled={loopStart === null || loopEnd === null}
+                    className={`px-2 py-1 rounded-lg border font-semibold disabled:opacity-40 ${
+                      loopActive
+                        ? 'bg-[#DB2777] text-white border-[#DB2777]'
+                        : 'glass-btn text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {loopActive
+                      ? isFa
+                        ? 'لوپ محدوده: روشن'
+                        : 'Loop: ON'
+                      : isFa
+                      ? 'لوپ محدوده: خاموش'
+                      : 'Loop: OFF'}
+                  </button>
+                )}
+                {(loopStart !== null || loopEnd !== null) && (
+                  <button
+                    type="button"
+                    onClick={handleClearLoopRegion}
+                    className="px-2 py-1 rounded-lg bg-rose-500/12 border border-rose-500/35 text-rose-700 dark:text-rose-300 font-semibold"
+                  >
+                    {isFa ? 'حذف لوپ' : 'Clear Loop'}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => backingInputRef.current?.click()}
-            className="glass-btn-neon px-3.5 py-1.5 rounded-xl font-semibold inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{isFa ? 'انتخاب فایل صوتی' : 'Choose Audio File'}</span>
-          </button>
         )}
       </section>
 

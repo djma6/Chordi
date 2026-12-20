@@ -249,11 +249,13 @@ test('Live chord detection, Scale-Lock, Swing engine, Practice matcher, and comp
   assert.equal(applySwingToTick(0, 50), 0);
   assert.equal(applySwingToTick(480, 50), 480);
   assert.ok(applySwingToTick(240, 50) > 240);
+  assert.ok(applySwingToTick(240, 100) > applySwingToTick(240, 50));
 
-  // Compact famous song DB covers 200 unique hits, all 4 practice levels, and ships with update pack
+  // Compact famous song DB covers 386 unique hits including 200 Persian songs, all 4 practice levels, and update pack
   const merged = [...CORE_FAMOUS_SONGS, ...TRENDING_UPDATE_PACK.songs];
-  assert.equal(CORE_FAMOUS_SONGS.length, 200);
-  assert.equal(new Set(CORE_FAMOUS_SONGS.map((s) => s.id)).size, 200);
+  assert.equal(CORE_FAMOUS_SONGS.length, 386);
+  assert.equal(new Set(CORE_FAMOUS_SONGS.map((s) => s.id)).size, 386);
+  assert.equal(CORE_FAMOUS_SONGS.filter((s) => s.genre === 'Persian').length, 200);
   assert.ok(TRENDING_UPDATE_PACK.songs.length >= 2);
   assert.ok(getSongsForPracticeLevel(merged, 'beginner').length >= 1);
   assert.ok(getSongsForPracticeLevel(merged, 'intermediate').length >= 1);

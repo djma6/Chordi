@@ -3,14 +3,18 @@ import {
   Database,
   Download,
   FolderOpen,
+  Globe,
   HardDrive,
+  Heart,
   Languages,
   Moon,
   Music,
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Sliders,
+  Sparkles,
   Sun,
   Usb,
   Volume2,
@@ -31,6 +35,7 @@ import type { ChordDbState } from '../data/famousSongsDb.ts';
 import { getApproximateDbBytes, getMergedSongDatabase } from '../data/famousSongsDb.ts';
 import type { AudioDriverMode, AudioSettings, InstrumentType, PianoVoiceMode } from '../theory/types.ts';
 import { buildChordVoicing } from '../theory/chords.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 
 interface SettingsModalProps {
@@ -699,6 +704,143 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? 'بررسی و دریافت آکوردهای جدید'
                     : 'Update Song Chord Library'}
                 </button>
+              </section>
+
+              {/* 5b. Install Chordi on Desktop / Mobile */}
+              <section className="md:col-span-2 liquid-glass-subtle rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 border border-[#0369A1]/25 dark:border-[#38BDF8]/25">
+                <div className="space-y-1 min-w-[220px] flex-1">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Download className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                    {isFa ? 'نصب کوردی روی سیستم یا گوشی' : 'Install Chordi on Your Device'}
+                  </h3>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {isFa
+                      ? 'کوردی را به‌صورت یک برنامه مستقل و آفلاین روی ویندوز، مک، لینوکس یا موبایل نصب کنید تا همیشه از دسکتاپ و بدون نیاز به مرورگر اجرا شود.'
+                      : 'Install Chordi as a standalone, offline-ready app on Windows, macOS, Linux, or mobile for instant desktop launch.'}
+                  </p>
+                </div>
+                <PWAInstallButton variant="card" />
+              </section>
+
+              {/* 6. About Chordi / درباره کوردی */}
+              <section className="md:col-span-2 rounded-2xl p-5 md:p-6 bg-gradient-to-br from-[#0284C7]/12 via-white/90 to-[#EC4899]/12 dark:from-[#0EA5E9]/14 dark:via-[#0D1322]/90 dark:to-[#EC4899]/14 border border-[#0369A1]/30 dark:border-[#38BDF8]/30 shadow-sm flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-white/12">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0284C7] via-[#2563EB] to-[#EC4899] text-white flex items-center justify-center shadow-md">
+                      <Sparkles className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+                        {isFa ? 'درباره کوردی' : 'About Chordi'}
+                      </h3>
+                      <p className="text-[11px] font-medium text-[#0369A1] dark:text-[#38BDF8]">
+                        {isFa
+                          ? 'اثر مسیح نظری با نام هنری DJMA6'
+                          : 'Created by Masih Nazari (DJMA6)'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-white/80 dark:bg-black/45 border border-[#DB2777]/35 dark:border-[#EC4899]/40 text-[11px] font-bold text-[#BE185D] dark:text-[#F472B6] inline-flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{isFa ? 'رایگان و دارای حق نشر' : 'Free · Copyright Protected'}</span>
+                  </span>
+                </div>
+
+                {isFa ? (
+                  <div className="space-y-3 text-[13px] leading-7 text-slate-800 dark:text-slate-200">
+                    <p>
+                      سلام رفیق موزیسین! <strong className="text-[#0369A1] dark:text-[#38BDF8]">کوردی</strong> حاصل حدود <strong className="text-slate-900 dark:text-white">یک سال</strong> برنامه‌ریزی، طراحی، آزمون‌وخطا و شب‌زنده‌داریه؛ ساخته شده توسط <strong className="text-[#BE185D] dark:text-[#F472B6]">مسیح نظری (DJMA6)</strong> همراه با یک تیم همدل و حرفه‌ای متشکل از <strong className="text-slate-900 dark:text-white">تیم گرافیک، تیم صدا و اساتید تئوری موسیقی</strong>.
+                    </p>
+                    <p>
+                      هدف ما خیلی ساده‌ست: برای تازه‌کارها مسیر یادگیری آکورد و گام رو از همون قدم اول شفاف، لذت‌بخش و بی‌دردسر کنیم؛ و برای حرفه‌ای‌ها هم دستیاری همیشه آماده باشه که با پیشنهادهای هوشمند و تازه، ایده‌های جدید بسازن و کارهای موندگار خلق کنن.
+                    </p>
+                    <p>
+                      این پروژه فعلاً به‌صورت کاملاً <strong className="text-[#0369A1] dark:text-[#38BDF8]">رایگان</strong> در اختیار شماست و همه حقوق مادی و معنوی اون طبق <strong className="text-slate-900 dark:text-white">قانون کپی‌رایت</strong> محفوظه تا از هرگونه سوءاستفاده غیرمجاز جلوگیری بشه. خیالتون راحت، آپدیت‌های آینده هم در راهه تا باگ‌ها برطرف بشه و قابلیت‌های هیجان‌انگیز جدید به کوردی اضافه شه!
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3 text-[13px] leading-relaxed text-slate-800 dark:text-slate-200">
+                    <p>
+                      Hey music maker! <strong className="text-[#0369A1] dark:text-[#38BDF8]">Chordi</strong> is the result of roughly <strong className="text-slate-900 dark:text-white">one full year</strong> of planning, crafting, and refining — created by <strong className="text-[#BE185D] dark:text-[#F472B6]">Masih Nazari (DJMA6)</strong> alongside a dedicated <strong className="text-slate-900 dark:text-white">graphics team, sound design team, and music theory instructors</strong>.
+                    </p>
+                    <p>
+                      Our mission is simple: take away the early frustration of learning chords and scales for beginners, while giving pros an inspiring creative partner packed with smart chord suggestions for fresh tracks.
+                    </p>
+                    <p>
+                      Chordi is currently <strong className="text-[#0369A1] dark:text-[#38BDF8]">free</strong> for everyone and protected by <strong className="text-slate-900 dark:text-white">copyright</strong> against unauthorized misuse. Future updates are already on the way to polish bugs and bring exciting new features.
+                    </p>
+                  </div>
+                )}
+
+                {/* Website & Social Links (all ID: DJMA6) */}
+                <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                  <a
+                    href="https://DJMA6.COM"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#2563EB] text-white text-xs font-bold shadow-sm hover:brightness-110 transition-all"
+                  >
+                    <Globe className="w-4 h-4" />
+                    <span>DJMA6.COM</span>
+                  </a>
+
+                  <a
+                    href="https://instagram.com/DJMA6"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-gradient-to-r from-[#E1306C]/15 to-[#F77737]/15 hover:from-[#E1306C]/25 hover:to-[#F77737]/25 border border-[#E1306C]/40 text-[#BE185D] dark:text-[#F472B6] text-xs font-bold transition-all"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+                    </svg>
+                    <span>Instagram · @DJMA6</span>
+                  </a>
+
+                  <a
+                    href="https://t.me/DJMA6"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0088CC]/14 hover:bg-[#0088CC]/24 border border-[#0088CC]/40 text-[#0369A1] dark:text-[#38BDF8] text-xs font-bold transition-all"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M21.9 4.6a1.1 1.1 0 0 0-1.15-.18L3.1 11.3a1.05 1.05 0 0 0 .06 1.98l4.4 1.4 1.7 5.3a.9.9 0 0 0 1.48.38l2.5-2.3 4.6 3.38a1.1 1.1 0 0 0 1.72-.66L22.3 5.75a1.1 1.1 0 0 0-.4-1.15ZM8.6 14.1l9.2-5.75-7.4 6.8-.3 3.2-1.5-4.25Z" />
+                    </svg>
+                    <span>Telegram · @DJMA6</span>
+                  </a>
+
+                  <a
+                    href="https://youtube.com/@DJMA6"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold transition-all"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.88.51 9.38.51 9.38.51s7.5 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8ZM9.6 15.6V8.4l6.25 3.6-6.25 3.6Z" />
+                    </svg>
+                    <span>YouTube · @DJMA6</span>
+                  </a>
+                </div>
+
+                {/* Heartfelt Closing Sign-Off */}
+                <div className="pt-3 border-t border-slate-200 dark:border-white/12 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                    <Heart className="w-4 h-4 text-[#EC4899] fill-[#EC4899] shrink-0" />
+                    <span>
+                      {isFa
+                        ? 'با تمام عشق و آرزوی درخشش شما در دنیای موسیقی — مسیح نظری، مدیر تیم MA6 Soft'
+                        : 'Crafted with all our love for your musical growth — Masih Nazari, Director of MA6 Soft'}
+                    </span>
+                  </div>
+                  <span dir="ltr" className="font-mono text-[11px] font-extrabold tracking-widest bg-gradient-to-r from-[#0284C7] to-[#EC4899] bg-clip-text text-transparent">
+                    MA6 Soft · © DJMA6
+                  </span>
+                </div>
               </section>
             </div>
           </motion.div>
