@@ -188,14 +188,14 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
                       <div className="text-xs text-slate-400 truncate mt-0.5" dir="ltr">
                         {previewNotes.map((n) => n.shortName).join(' – ')}
                       </div>
-                      <CompactChordKeyboard
-                        notes={previewNotes}
-                        size="card"
-                        octaveLabel={previewMeta}
-                        chordLabel={ch.displaySymbol}
-                        className="mt-2.5"
-                      />
                     </button>
+                    <CompactChordKeyboard
+                      notes={previewNotes}
+                      size="card"
+                      octaveLabel={previewMeta}
+                      chordLabel={ch.displaySymbol}
+                      className="mt-2.5"
+                    />
                     <button
                       type="button"
                       onClick={() =>
@@ -318,6 +318,7 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
             <CompactChordKeyboard
               notes={activeChord.notes}
               size="card"
+              chordLabel={displayCustomSymbol}
               octaveLabel={`C${activeChord.octave} · ${
                 activeChord.inversion === 0
                   ? t.invRoot

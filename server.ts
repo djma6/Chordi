@@ -362,10 +362,15 @@ async function startServer() {
           next();
           return;
         }
-        const patched = result.code.replaceAll(
-          'await wsTransport.connect(handlers);',
-          '/* HMR WebSocket disabled in preview proxy */ return;'
-        );
+        const patched = result.code
+          .replaceAll(
+            'await wsTransport.connect(handlers);',
+            '/* HMR WebSocket disabled in preview proxy */ return;'
+          )
+          .replaceAll(
+            'ws.send(JSON.stringify(data));',
+            'if (ws?.readyState === 1) ws.send(JSON.stringify(data));'
+          );
         res.type('application/javascript').send(patched);
       } catch (err) {
         next(err);

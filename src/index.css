@@ -52,8 +52,8 @@
     --surface-inset: rgba(255, 255, 255, 0.78);
     --accent-blue: #0369a1;
     --accent-pink: #be185d;
-    --scroll-track: rgba(226, 232, 240, 0.7);
-    --scroll-thumb: rgba(100, 116, 139, 0.35);
+    --scroll-track: rgba(203, 213, 225, 0.85);
+    --scroll-thumb: rgba(3, 105, 161, 0.68);
   }
 
   /* Dark Theme Tokens */
@@ -96,8 +96,8 @@
     --surface-inset: rgba(0, 0, 0, 0.42);
     --accent-blue: #38bdf8;
     --accent-pink: #f472b6;
-    --scroll-track: rgba(6, 9, 18, 0.78);
-    --scroll-thumb: rgba(255, 255, 255, 0.2);
+    --scroll-track: rgba(15, 23, 42, 0.88);
+    --scroll-thumb: rgba(56, 189, 248, 0.65);
   }
 
   body {
@@ -339,23 +339,63 @@ html:not(.dark) .chordi-footer-banner {
     inset 0 1.5px 0 rgba(255, 255, 255, 0.55);
 }
 
-/* Minimal Scrollbars */
+/* Clearly Visible Luxury Scrollbars (Light & Dark + Firefox/Chromium) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
   background: var(--scroll-track);
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb);
   border-radius: 9999px;
 }
 
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.72), rgba(236, 72, 153, 0.72));
+  border-radius: 9999px;
+  border: 2px solid var(--scroll-track);
+  min-height: 36px;
+}
+
 ::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.7), rgba(236, 72, 153, 0.7));
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.95), rgba(236, 72, 153, 0.95));
+}
+
+/* 3D Chord Cube helpers */
+.chord-cube-scene {
+  perspective: 1200px;
+  perspective-origin: 50% 50%;
+}
+
+.chord-cube-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.chord-cube-face {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  box-sizing: border-box;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Clean Light-mode readability adjustments for legacy dark utility classes inside child components */

@@ -3,6 +3,7 @@ import {
   AudioWaveform,
   BookOpen,
   Bookmark,
+  Box,
   Check,
   ChevronDown,
   Disc3,
@@ -23,7 +24,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { getScaleById, resolveScale } from './theory/scales.ts';
 import { buildChordVoicing, formatChordSymbol } from './theory/chords.ts';
-import { getQuarterToneMeta, normalizeQuarterStep } from './theory/tuning.ts';
+import { getQuarterToneMeta, normalizePitchClass12, normalizeQuarterStep } from './theory/tuning.ts';
 import { mapScaleToCamelot } from './theory/camelot.ts';
 import {
   detectChordFromMidiNotes,
@@ -88,23 +89,23 @@ import { ChordiLogo } from './components/ChordiLogo.tsx';
 import { PageFooterBanner } from './components/PageFooterBanner.tsx';
 import { TutorialPage } from './components/TutorialPage.tsx';
 import { AudioAnalysisPanel } from './components/AudioAnalysisPanel.tsx';
+import { ChordCubePanel } from './components/ChordCubePanel.tsx';
 import { PreviewInstrumentProvider } from './components/CompactChordKeyboard.tsx';
 import { OfflineIndicator } from './components/PWAInstallButton.tsx';
 import { TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 
-type WorkspaceTab = 'theory' | 'scales' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
+type WorkspaceTab = 'theory' | 'scales' | 'cube' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
 
 const THEME_STORAGE_KEY = 'chordi_theme_v1';
 
-const STORAGE_KEY = 'chordi_offline_project_v6';
+const PIANO_ROLL_STORAGE_KEY = 'chordi_piano_roll_v1';
 const LIBRARY_STORAGE_KEY = 'chordi_my_library_v1';
-const AUDIO_SETTINGS_KEY = 'chordi_audio_settings_v1';
 const LAST_BACKUP_KEY = 'chordi_last_backup_at_v1';
 const BACKUP_PATH_KEY = 'chordi_backup_path_hint_v1';
 const PRACTICE_SCORES_KEY = 'chordi_practice_best_scores_v1';
 
-const THIRTY_MIN_MS = 30 * 60 * 1000;
-const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const BACKUP_CHECK_INTERVAL_MS = 60 * 1000;
 
 const TUNING_IDS: TuningSystem[] = ['12tet-approx', '24tet-vaziri', 'traditional-farhat'];
 
@@ -154,6 +155,7 @@ export default function App() {
   const [showTreeDrawer, setShowTreeDrawer] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isTuningMenuOpen, setIsTuningMenuOpen] = useState<boolean>(false);
+  const [openNavGroup, setOpenNavGroup] = useState<'theory' | 'compose' | 'practice' | null>(null);
   const [isFloatingPlayerExpanded, setIsFloatingPlayerExpanded] = useState<boolean>(false);
   const [isScrolled, setIsScrolled] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -177,10 +179,10 @@ export default function App() {
     }
   }, [theme]);
 
-  // Clean standard startup defaults: free scale, standard 12-TET tuning, empty progression
+  // Clean standard startup defaults on every launch (general settings reset; Piano Roll & Library persist)
   const [scaleId, setScaleId] = useState<string | null>(null);
   const [rootQuarterStep, setRootQuarterStep] = useState<number>(0);
-  const [scaleLockEnabled, setScaleLockEnabled] = useState<boolean>(true);
+  const [scaleLockEnabled, setScaleLockEnabled] = useState<boolean>(false);
   const [tuning, setTuning] = useState<TuningSystem>('12tet-approx');
   const [instrument, setInstrument] = useState<InstrumentType>('piano');
   const [instrumentDockMode, setInstrumentDockMode] = useState<'piano' | 'guitar' | 'split'>('piano');
@@ -209,15 +211,8 @@ export default function App() {
   });
   const [playingSongId, setPlayingSongId] = useState<string | null>(null);
 
-  // Audio / MIDI / DB / Backup State
-  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
-    try {
-      const raw = localStorage.getItem(AUDIO_SETTINGS_KEY);
-      return raw ? { ...DEFAULT_AUDIO_SETTINGS, ...(JSON.parse(raw) as Partial<AudioSettings>) } : DEFAULT_AUDIO_SETTINGS;
-    } catch {
-      return DEFAULT_AUDIO_SETTINGS;
-    }
-  });
+  // Audio / MIDI / DB / Backup State (audio settings reset to default on every launch)
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO_SETTINGS);
   const [connectedMidiInputName, setConnectedMidiInputName] = useState<string | null>(null);
   const [chordDbState, setChordDbState] = useState<ChordDbState>(() => loadChordDbState());
   const [bestScores, setBestScores] = useState<Record<PracticeLevel, number>>(() => {
@@ -287,9 +282,12 @@ export default function App() {
   });
 
   const tuningDropdownRef = useRef<HTMLDivElement | null>(null);
+  const headerNavRef = useRef<HTMLElement | null>(null);
   const playbackTimersRef = useRef<number[]>([]);
   const heldKeyToQuantizedRef = useRef<Map<string, number>>(new Map());
   const sessionStartRef = useRef<number>(Date.now());
+  const lastBackupDismissedAtRef = useRef<number>(0);
+  const hasRestoredPianoRollRef = useRef<boolean>(false);
   const liveClearTimerRef = useRef<number | null>(null);
 
   const allSongs = useMemo(() => getMergedSongDatabase(chordDbState), [chordDbState]);
@@ -299,44 +297,39 @@ export default function App() {
     [liveMidiNotes, tuning]
   );
 
-  // Persist core project, library, audio settings, and scores
+  // Reset general settings on every launch while preserving Piano Roll (bars + customMidiEvents) & Library
   useEffect(() => {
     void detectRuntimeEnvironment().then(setRuntimeEnv);
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as Partial<PersistedProject>;
-        if (parsed.scaleId !== undefined) setScaleId(parsed.scaleId);
-        if (typeof parsed.rootQuarterStep === 'number') setRootQuarterStep(parsed.rootQuarterStep);
-        if (parsed.tuning) setTuning(parsed.tuning);
-        if (parsed.instrument) setInstrument(parsed.instrument);
-        if (typeof parsed.bpm === 'number') setBpm(parsed.bpm);
-        if (typeof parsed.swing === 'number') setSwing(parsed.swing);
-        if (parsed.timeSignature) setTimeSignature(parsed.timeSignature);
+      const savedRoll = localStorage.getItem(PIANO_ROLL_STORAGE_KEY);
+      if (savedRoll) {
+        const parsed = JSON.parse(savedRoll) as {
+          bars?: ProgressionBar[];
+          customMidiEvents?: MidiNoteEvent[] | null;
+        };
         if (Array.isArray(parsed.bars)) setBars(parsed.bars);
+        if (parsed.customMidiEvents === null || Array.isArray(parsed.customMidiEvents)) {
+          setCustomMidiEvents(parsed.customMidiEvents);
+        }
       }
     } catch {
       // Ignore corrupt storage
+    } finally {
+      hasRestoredPianoRollRef.current = true;
     }
   }, []);
 
   useEffect(() => {
-    const payload: PersistedProject = {
-      scaleId,
-      rootQuarterStep,
-      tuning,
-      instrument,
-      bpm,
-      swing,
-      timeSignature,
-      bars,
-    };
+    if (!hasRestoredPianoRollRef.current) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(
+        PIANO_ROLL_STORAGE_KEY,
+        JSON.stringify({ bars, customMidiEvents })
+      );
     } catch {
       // Ignore quota errors
     }
-  }, [scaleId, rootQuarterStep, tuning, instrument, bpm, swing, timeSignature, bars]);
+  }, [bars, customMidiEvents]);
 
   useEffect(() => {
     try {
@@ -348,11 +341,6 @@ export default function App() {
 
   useEffect(() => {
     audioEngine.setPianoVoice(audioSettings.pianoVoice ?? 'grand');
-    try {
-      localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(audioSettings));
-    } catch {
-      // Ignore quota errors
-    }
   }, [audioSettings]);
 
   // Track scroll position for Dynamic Island player morphing
@@ -387,40 +375,60 @@ export default function App() {
   }, []);
 
   // Backup Reminder Notification Schedule:
-  // 1) Gentle reminder on entry (short non-blocking delay)
-  // 2) Every 30 minutes gentle reminder
-  // 3) After 2 hours without backup -> mandatory confirmation reminder
+  // 1) Deferred until after 1 hour of the app being open (no startup popup)
+  // 2) Snoozes for another full hour after user dismisses or opens backup dialog
+  // 3) Prompts before exiting the app if there is Piano Roll or Library data not backed up this session
   useEffect(() => {
-    const entryTimer = window.setTimeout(() => {
-      setBackupReminderMode('gentle');
-    }, 2800);
-
     const intervalId = window.setInterval(() => {
-      const refTime = lastBackupAt ? new Date(lastBackupAt).getTime() : sessionStartRef.current;
-      const elapsed = Date.now() - refTime;
-      if (elapsed >= TWO_HOURS_MS) {
+      const backupTime = lastBackupAt ? new Date(lastBackupAt).getTime() : 0;
+      const refTime = Math.max(
+        sessionStartRef.current,
+        backupTime,
+        lastBackupDismissedAtRef.current
+      );
+      if (Date.now() - refTime >= ONE_HOUR_MS) {
         setBackupReminderMode('mandatory');
-      } else {
-        setBackupReminderMode('gentle');
       }
-    }, THIRTY_MIN_MS);
+    }, BACKUP_CHECK_INTERVAL_MS);
 
     return () => {
-      window.clearTimeout(entryTimer);
       window.clearInterval(intervalId);
     };
   }, [lastBackupAt]);
 
-  // Close tuning dropdown on outside click / Escape
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const hasUserWork = bars.length > 0 || myLibrary.length > 0;
+      const backedUpThisSession =
+        lastBackupAt ? new Date(lastBackupAt).getTime() >= sessionStartRef.current : false;
+      if (hasUserWork && !backedUpThisSession) {
+        e.preventDefault();
+        e.returnValue = isFa
+          ? 'قبل از خروج مطمئن شوید از پروژه و کتابخانه خود پشتیبان گرفته‌اید.'
+          : 'Please make sure you have backed up your Piano Roll and Library before exiting.';
+        return e.returnValue;
+      }
+      return undefined;
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [bars.length, myLibrary.length, lastBackupAt, isFa]);
+
+  // Close tuning and header dropdowns on outside click / Escape
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
-      if (tuningDropdownRef.current && !tuningDropdownRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (tuningDropdownRef.current && !tuningDropdownRef.current.contains(target)) {
         setIsTuningMenuOpen(false);
+      }
+      if (headerNavRef.current && !headerNavRef.current.contains(target)) {
+        setOpenNavGroup(null);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsTuningMenuOpen(false);
+        setOpenNavGroup(null);
         setIsSettingsOpen(false);
       }
     };
@@ -474,7 +482,37 @@ export default function App() {
     }, 3500);
   }, []);
 
-  // Unified live note handlers with Scale-Lock quantization
+  // Lookup cent offset for live keyboard/MIDI notes so the Tuning System affects live playing
+  const resolveLiveCentOffset = useCallback(
+    (midi: number): number => {
+      if (tuning === '12tet-approx') return 0;
+      const pc = normalizePitchClass12(midi);
+      if (resolvedDegrees.length > 0) {
+        const deg = resolvedDegrees.find((d) => d.pitchClass12 === pc);
+        if (deg) return deg.centOffsetFrom12Tet;
+      }
+      // Subtle acoustic offset for traditional-farhat on free playing, plus exact tonic quarter-tone offset
+      const rootMeta = getQuarterToneMeta(rootQuarterStep);
+      if (Math.abs(rootMeta.centOffsetFrom12Tet) >= 1 && pc === rootMeta.pitchClass12) {
+        return rootMeta.centOffsetFrom12Tet;
+      }
+      if (tuning === 'traditional-farhat') {
+        // Classic Farhat reference adjustments on neutral 3rd/7th (E/B lowered ~35¢ relative to C) when no scale is selected
+        const rel = (pc - rootMeta.pitchClass12 + 12) % 12;
+        if (rel === 4 || rel === 11) return -35;
+        if (rel === 1) return 50;
+      }
+      if (tuning === '24tet-vaziri') {
+        // Quarter-tone Koron feel on relative 2nd/6th when no scale is explicitly active
+        const rel = (pc - rootMeta.pitchClass12 + 12) % 12;
+        if (rel === 3 || rel === 10) return -50;
+      }
+      return 0;
+    },
+    [tuning, resolvedDegrees, rootQuarterStep]
+  );
+
+  // Unified live note handlers with Scale-Lock quantization & active Tuning System
   const triggerLiveNoteOn = useCallback(
     (rawMidi: number, velocity = 96, keyToken?: string) => {
       const q = quantizeMidiToScale(rawMidi, scaleId, rootQuarterStep, scaleLockEnabled);
@@ -483,7 +521,8 @@ export default function App() {
         window.setTimeout(() => setLastQuantizeNotice(null), 1600);
       }
       if (keyToken) heldKeyToQuantizedRef.current.set(keyToken, q.quantizedMidi);
-      audioEngine.noteOn(q.quantizedMidi, 0, instrument, velocity);
+      const centOffset = resolveLiveCentOffset(q.quantizedMidi);
+      audioEngine.noteOn(q.quantizedMidi, centOffset, instrument, velocity);
       if (!keyToken || !keyToken.startsWith('midi-')) {
         emitVirtualMidiNote('noteon', q.quantizedMidi, velocity);
       }
@@ -491,7 +530,7 @@ export default function App() {
         prev.includes(q.quantizedMidi) ? prev : [...prev, q.quantizedMidi].sort((a, b) => a - b)
       );
     },
-    [instrument, rootQuarterStep, scaleId, scaleLockEnabled]
+    [instrument, rootQuarterStep, scaleId, scaleLockEnabled, resolveLiveCentOffset]
   );
 
   const triggerLiveNoteOff = useCallback((rawMidi: number, keyToken?: string) => {
@@ -1058,15 +1097,21 @@ export default function App() {
     );
   };
 
-  // Mouse click on piano keyboard inside Live mode pushes note into chord detector briefly
+  // Mouse click on piano keyboard respects active tuning & pushes note into chord detector in Live mode
   const handlePlayPianoStageKey = (midi: number, centOffset: number) => {
+    const q = quantizeMidiToScale(midi, scaleId, rootQuarterStep, scaleLockEnabled);
+    if (q.wasSnapped) {
+      setLastQuantizeNotice(`${q.originalLabel} → ${q.quantizedLabel}`);
+      window.setTimeout(() => setLastQuantizeNotice(null), 1500);
+    }
+    const effectiveCent =
+      tuning === '12tet-approx'
+        ? 0
+        : Math.abs(centOffset) >= 1
+        ? centOffset
+        : resolveLiveCentOffset(q.quantizedMidi);
     if (activeTab === 'live') {
-      const q = quantizeMidiToScale(midi, scaleId, rootQuarterStep, scaleLockEnabled);
-      if (q.wasSnapped) {
-        setLastQuantizeNotice(`${q.originalLabel} → ${q.quantizedLabel}`);
-        window.setTimeout(() => setLastQuantizeNotice(null), 1500);
-      }
-      audioEngine.triggerNote(q.quantizedMidi, centOffset, instrument, 96, 1.35);
+      audioEngine.triggerNote(q.quantizedMidi, effectiveCent, instrument, 96, 1.35);
       setLiveMidiNotes((prev) =>
         prev.includes(q.quantizedMidi) ? prev : [...prev, q.quantizedMidi].sort((a, b) => a - b)
       );
@@ -1076,12 +1121,7 @@ export default function App() {
       }, sustainOn ? 4000 : 1800);
       return;
     }
-    const q = quantizeMidiToScale(midi, scaleId, rootQuarterStep, scaleLockEnabled);
-    if (q.wasSnapped) {
-      setLastQuantizeNotice(`${q.originalLabel} → ${q.quantizedLabel}`);
-      window.setTimeout(() => setLastQuantizeNotice(null), 1400);
-    }
-    audioEngine.triggerNote(q.quantizedMidi, centOffset, instrument, 96, 1.2);
+    audioEngine.triggerNote(q.quantizedMidi, effectiveCent, instrument, 96, 1.2);
   };
 
   return (
@@ -1104,45 +1144,205 @@ export default function App() {
         </a>
 
         <nav
-          className="flex items-center gap-1 md:gap-2 overflow-x-auto no-scrollbar"
+          ref={headerNavRef}
+          className="flex items-center gap-1 md:gap-1.5 flex-wrap justify-end"
           aria-label={isFa ? 'ناوبری بخش‌های کاری' : 'Workspace Navigation'}
         >
           {(
             [
-              { id: 'theory', label: t.navTheory, Icon: BookOpen },
-              { id: 'scales', label: t.navScales, Icon: SlidersHorizontal },
-              { id: 'camelot', label: t.navCamelot, Icon: Disc3 },
-              { id: 'progression', label: t.navProgression, Icon: Layers },
-              { id: 'library', label: t.navLibrary, Icon: Bookmark },
-              { id: 'live', label: t.navLive, Icon: Radio },
-              { id: 'midi', label: t.navMidi, Icon: Sliders },
-              { id: 'analyze', label: t.navAnalyze, Icon: AudioWaveform },
-              { id: 'tutorial', label: t.navTutorial, Icon: GraduationCap },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const isActive = activeTab === id;
+              {
+                group: 'theory' as const,
+                label: t.navGroupTheory,
+                Icon: BookOpen,
+                items: [
+                  { id: 'theory' as const, label: t.navTheory, Icon: BookOpen },
+                  { id: 'scales' as const, label: t.navScales, Icon: SlidersHorizontal },
+                  { id: 'camelot' as const, label: t.navCamelot, Icon: Disc3 },
+                ],
+              },
+            ]
+          ).map(({ group, label, Icon, items }) => {
+            const isGroupActive = items.some((it) => it.id === activeTab);
+            const isOpen = openNavGroup === group;
             return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#38BDF8] dark:text-sky-300 neon-glow-subtle'
-                    : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/6'
-                }`}
-              >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#EC4899]' : ''}`} />
-                <span>{label}</span>
-              </button>
+              <div key={group} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={isOpen}
+                  onClick={() => setOpenNavGroup((cur) => (cur === group ? null : group))}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
+                    isGroupActive || isOpen
+                      ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                      : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isGroupActive ? 'text-[#EC4899]' : ''}`} />
+                  <span>{label}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-100 ${isOpen ? 'rotate-180' : ''}`} />
+                </button>
+                <AnimatePresence>
+                  {isOpen && (
+                    <motion.div
+                      role="menu"
+                      initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                      transition={{ duration: 0.08 }}
+                      className={`absolute ${isFa ? 'right-0' : 'left-0'} top-full mt-1.5 w-48 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/20 p-1.5 z-[70] shadow-2xl`}
+                    >
+                      {items.map(({ id, label: itemLabel, Icon: ItemIcon }) => {
+                        const active = activeTab === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setActiveTab(id);
+                              setOpenNavGroup(null);
+                            }}
+                            className={`w-full text-start px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-sky-100 dark:bg-gradient-to-r dark:from-[#38BDF8]/22 dark:to-[#EC4899]/18 text-[#0369A1] dark:text-[#38BDF8]'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            <ItemIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#EC4899]' : ''}`} />
+                            <span>{itemLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
             );
           })}
 
-          {/* Settings moved to the VERY LAST option in the header nav */}
+          {/* Direct Tab: 3D Chord Cube */}
           <button
             type="button"
-            onClick={() => setIsSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border border-transparent text-slate-400 hover:text-[#EC4899] hover:bg-white/6 transition-all whitespace-nowrap shrink-0"
+            onClick={() => {
+              setActiveTab('cube');
+              setOpenNavGroup(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
+              activeTab === 'cube'
+                ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
+            }`}
+          >
+            <Box className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'cube' ? 'text-[#EC4899]' : ''}`} />
+            <span>{t.navChordCube}</span>
+          </button>
+
+          {(
+            [
+              {
+                group: 'compose' as const,
+                label: t.navGroupCompose,
+                Icon: Layers,
+                items: [
+                  { id: 'progression' as const, label: t.navProgression, Icon: Layers },
+                  { id: 'midi' as const, label: t.navMidi, Icon: Sliders },
+                  { id: 'library' as const, label: t.navLibrary, Icon: Bookmark },
+                ],
+              },
+              {
+                group: 'practice' as const,
+                label: t.navGroupPractice,
+                Icon: Radio,
+                items: [
+                  { id: 'live' as const, label: t.navLive, Icon: Radio },
+                  { id: 'analyze' as const, label: t.navAnalyze, Icon: AudioWaveform },
+                ],
+              },
+            ]
+          ).map(({ group, label, Icon, items }) => {
+            const isGroupActive = items.some((it) => it.id === activeTab);
+            const isOpen = openNavGroup === group;
+            return (
+              <div key={group} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={isOpen}
+                  onClick={() => setOpenNavGroup((cur) => (cur === group ? null : group))}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
+                    isGroupActive || isOpen
+                      ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                      : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isGroupActive ? 'text-[#EC4899]' : ''}`} />
+                  <span>{label}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-100 ${isOpen ? 'rotate-180' : ''}`} />
+                </button>
+                <AnimatePresence>
+                  {isOpen && (
+                    <motion.div
+                      role="menu"
+                      initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                      transition={{ duration: 0.08 }}
+                      className={`absolute ${isFa ? 'right-0' : 'left-0'} top-full mt-1.5 w-48 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/20 p-1.5 z-[70] shadow-2xl`}
+                    >
+                      {items.map(({ id, label: itemLabel, Icon: ItemIcon }) => {
+                        const active = activeTab === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setActiveTab(id);
+                              setOpenNavGroup(null);
+                            }}
+                            className={`w-full text-start px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-sky-100 dark:bg-gradient-to-r dark:from-[#38BDF8]/22 dark:to-[#EC4899]/18 text-[#0369A1] dark:text-[#38BDF8]'
+                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            <ItemIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#EC4899]' : ''}`} />
+                            <span>{itemLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            );
+          })}
+
+          {/* Direct Tab: Academy */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('tutorial');
+              setOpenNavGroup(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
+              activeTab === 'tutorial'
+                ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
+            }`}
+          >
+            <GraduationCap className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'tutorial' ? 'text-[#EC4899]' : ''}`} />
+            <span>{t.navTutorial}</span>
+          </button>
+
+          {/* Settings strictly remains the VERY LAST option in the header nav */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpenNavGroup(null);
+              setIsSettingsOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border border-transparent text-slate-700 dark:text-slate-300 hover:text-[#DB2777] dark:hover:text-[#EC4899] hover:bg-slate-200/70 dark:hover:bg-white/8 transition-all whitespace-nowrap shrink-0"
           >
             <Settings className="w-3.5 h-3.5 shrink-0" />
             <span>{t.settingsBtn}</span>
@@ -1551,6 +1751,33 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'cube' && (
+          <ChordCubePanel
+            rootQuarterStep={chordSelection.rootQuarterStep}
+            tuning={tuning}
+            instrument={instrument}
+            bpm={bpm}
+            timeSignature={timeSignature}
+            activeOctave={chordSelection.octave}
+            scaleDegrees={resolvedDegrees}
+            activeChordQuality={chordSelection.quality}
+            onSelectRoot={(q) => {
+              setRootQuarterStep(q);
+              setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
+            }}
+            onSelectChord={(r, q, inv = 0, bass) =>
+              setChordSelection((prev) => ({
+                ...prev,
+                rootQuarterStep: r,
+                quality: q,
+                inversion: inv,
+                bassQuarterStep: bass,
+              }))
+            }
+            onAddChordToProgression={handleAddChordToProgression}
+          />
+        )}
+
         {activeTab === 'camelot' && (
           <CamelotWheel
             scaleId={scaleId}
@@ -1867,11 +2094,29 @@ export default function App() {
                 ? 'از ماژور و مینور تا مدهای کلیسایی، جاز و دستگاه‌های اصیل ایرانی با پشتیبانی دقیق ربع‌پرده.'
                 : 'Explore Major, Minor, Church modes, Jazz, and microtonal Iranian Dastgahs with exact cent pitch.'
             }
+            nextEyebrow={isFa ? 'مرحله بعد · مکعب کورد' : 'NEXT · CHORD CUBE'}
+            nextLabel={isFa ? 'باز کردن مکعب کورد سه‌بعدی' : 'Open 3D Chord Cube'}
+            nextSub={isFa ? 'انتخاب نت و آکورد تعاملی' : 'Interactive 3D chords'}
+            nextIcon={<Box className="w-5 h-5" />}
+            onNext={() => setActiveTab('cube')}
+          />
+        )}
+        {activeTab === 'cube' && (
+          <PageFooterBanner
+            kicker={isFa ? 'مکعب کورد · تعاملی سه‌بعدی' : 'CHORD CUBE · INTERACTIVE 3D'}
+            heading={isFa ? 'آکورد را پیدا کردید؛ حالا بسازید' : 'Found Your Chord — Build the Groove'}
+            description={
+              isFa
+                ? 'آکورد انتخابی را با یک کلیک به پروگرشن اضافه کنید یا مستقیم به‌صورت فایل میدی ۱ میزانه به نرم‌افزار آهنگسازی ببرید.'
+                : 'Add your chosen chord straight into Progression or export a 1-bar .mid file directly to Ableton Live.'
+            }
             nextEyebrow={isFa ? 'مرحله بعد · پروگرشن' : 'NEXT · PROGRESSION'}
             nextLabel={isFa ? 'رفتن به پروگرشن' : 'Open Progression'}
             nextSub={isFa ? '۶۵۰+ الگو و تحلیل انرژی' : '650+ presets & analysis'}
             nextIcon={<Layers className="w-5 h-5" />}
             onNext={() => setActiveTab('progression')}
+            secondaryLabel={isFa ? 'استودیو پیانو رول' : 'Piano Roll Studio'}
+            onSecondary={() => setActiveTab('midi')}
           />
         )}
         {activeTab === 'camelot' && (
@@ -2102,14 +2347,18 @@ export default function App() {
         </section>
       </main>
 
-      {/* Small Non-Blocking Corner Backup Reminder (Mandatory after 2h) */}
+      {/* Small Non-Blocking Corner Backup Reminder (after 1h open & before exit) */}
       <BackupReminderToast
         mode={backupReminderMode}
         onBackupNow={() => {
+          lastBackupDismissedAtRef.current = Date.now();
           setBackupReminderMode('none');
           setIsSettingsOpen(true);
         }}
-        onDismiss={() => setBackupReminderMode('none')}
+        onDismiss={() => {
+          lastBackupDismissedAtRef.current = Date.now();
+          setBackupReminderMode('none');
+        }}
       />
       <OfflineIndicator />
     </div>

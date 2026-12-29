@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Keyboard, Lock, Unlock, Volume2 } from 'lucide-react';
+import { Download, Keyboard, Lock, Unlock, Volume2 } from 'lucide-react';
 import {
   QUARTER_TONE_TABLE,
   SELECTABLE_ROOTS,
@@ -17,7 +17,7 @@ import type {
 } from '../theory/types.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
 import { useLanguage } from '../i18n/translations.tsx';
-import { attachChordMidiDragData } from '../midi/chordDragMidi.ts';
+import { attachChordMidiDragData, downloadOneBarChordMidi } from '../midi/chordDragMidi.ts';
 import { usePreviewTransport } from './CompactChordKeyboard.tsx';
 
 interface PianoKeyboardProps {
@@ -173,19 +173,32 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div className="flex items-center gap-3 flex-wrap">
           <h3 className="text-sm font-semibold text-slate-100">{t.pianoVisTitle}</h3>
-          <span
-            draggable={activeChordNotes.length > 0}
-            onDragStart={(e) => attachChordMidiDragData(e, activeChordNotes, bpm, timeSignature, activeChordLabel)}
-            title={
-              isFa
-                ? `${activeChordLabel} — برای انتقال به نرم‌افزار آهنگسازی (۱ میزان با سرعت ${bpm}) بکشید`
-                : `${activeChordLabel} — Drag to DAW (1 bar @ ${bpm} BPM)`
-            }
-            className="text-xs font-mono text-[#0369A1] dark:text-[#38BDF8] font-semibold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-[#38BDF8]/12 border border-[#0369A1]/30 dark:border-[#38BDF8]/35 cursor-grab active:cursor-grabbing select-none"
-            dir="ltr"
-          >
-            {activeChordLabel}
-          </span>
+          <div className="inline-flex items-center gap-1">
+            <span
+              draggable={activeChordNotes.length > 0}
+              onDragStart={(e) => attachChordMidiDragData(e, activeChordNotes, bpm, timeSignature, activeChordLabel)}
+              title={
+                isFa
+                  ? `${activeChordLabel} — برای انتقال به نرم‌افزار آهنگسازی (۱ میزان با سرعت ${bpm}) بکشید`
+                  : `${activeChordLabel} — Drag to DAW (1 bar @ ${bpm} BPM)`
+              }
+              className="text-xs font-mono text-[#0369A1] dark:text-[#38BDF8] font-semibold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-[#38BDF8]/12 border border-[#0369A1]/30 dark:border-[#38BDF8]/35 cursor-grab active:cursor-grabbing select-none"
+              dir="ltr"
+            >
+              {activeChordLabel}
+            </span>
+            {activeChordNotes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => downloadOneBarChordMidi(activeChordNotes, bpm, timeSignature, activeChordLabel)}
+                title={isFa ? 'دانلود فایل میدی ۱ میزانه این آکورد (مناسب ابلتون)' : 'Download 1-bar .mid file for DAW'}
+                aria-label={isFa ? 'دانلود میدی آکورد' : 'Download chord MIDI'}
+                className="p-1 rounded-md bg-slate-100 hover:bg-sky-100 dark:bg-white/8 dark:hover:bg-[#38BDF8]/20 text-slate-600 hover:text-[#0369A1] dark:text-slate-300 dark:hover:text-[#38BDF8] border border-slate-300/70 dark:border-white/15 transition-colors"
+              >
+                <Download className="w-3 h-3" />
+              </button>
+            )}
+          </div>
           {liveMidiNotes.length > 0 && (
             <span className="text-xs font-mono text-[#EC4899] tabular-nums" dir="ltr">
               ● {liveMidiNotes.map((m) => `${NOTE_LABELS_12[normalizePitchClass12(m)]}${Math.floor(m / 12) - 1}`).join(' ')}

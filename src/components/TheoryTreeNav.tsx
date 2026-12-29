@@ -58,6 +58,55 @@ const CHORD_GROUP_ORDER: ChordCategoryGroup[] = [
   'persian-microtonal',
 ];
 
+type ScaleFlavor = 'major' | 'minor' | 'oriental' | 'symmetric';
+type ScaleFlavorFilter = 'all' | 'major' | 'minor' | 'oriental';
+
+function classifyScaleFlavor(sc: (typeof ALL_SCALES)[number]): ScaleFlavor {
+  if (sc.treeGroup === 'iranian' || sc.treeGroup === 'arabic') return 'oriental';
+  if (sc.treeGroup === 'major') return 'major';
+  if (sc.treeGroup === 'minor') return 'minor';
+
+  const id = sc.id.toLowerCase();
+  const majorIds = new Set([
+    'pentatonic-major',
+    'blues-major',
+    'lydian',
+    'mixolydian',
+    'lydian-dominant',
+    'lydian-augmented',
+    'mixolydian-b6',
+    'bebop-major',
+    'bebop-dominant',
+    'double-harmonic',
+    'phrygian-dominant',
+  ]);
+  const minorIds = new Set([
+    'pentatonic-minor',
+    'blues-minor',
+    'dorian',
+    'phrygian',
+    'locrian',
+    'ukrainian-dorian',
+    'altered-scale',
+    'locrian-nat2',
+    'hungarian-minor',
+    'neapolitan-minor',
+    'hirajoshi',
+  ]);
+  if (majorIds.has(id)) return 'major';
+  if (minorIds.has(id)) return 'minor';
+  if (id.includes('major') || id.includes('lydian') || id.includes('mixolydian')) return 'major';
+  if (id.includes('minor') || id.includes('dorian') || id.includes('phrygian') || id.includes('locrian')) return 'minor';
+  return 'symmetric';
+}
+
+const FLAVOR_SORT_ORDER: Record<ScaleFlavor, number> = {
+  major: 0,
+  minor: 1,
+  oriental: 2,
+  symmetric: 3,
+};
+
 export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
   isOpen,
   activeScaleId,
@@ -77,6 +126,7 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
 }) => {
   const { lang, isRtl, t, moodLabel, genreLabel } = useLanguage();
   const [search, setSearch] = useState<string>('');
+  const [flavorFilter, setFlavorFilter] = useState<ScaleFlavorFilter>('all');
   const [expandedTop, setExpandedTop] = useState<Record<string, boolean>>({
     scales: true,
     chords: false,
@@ -85,11 +135,12 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
   });
   const [expandedSub, setExpandedSub] = useState<Record<string, boolean>>({
     'scale-major': true,
+    'scale-minor': true,
     'chord-triads': true,
   });
 
   const q = search.trim().toLowerCase();
-  const isSearching = q.length > 0;
+  const isSearching = q.length > 0 || flavorFilter !== 'all';
 
   const toggleTop = (key: string) => {
     setExpandedTop((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -100,34 +151,70 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
   };
 
   const matchedScales = useMemo(() => {
-    if (!isSearching) return ALL_SCALES;
-    return ALL_SCALES.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        s.persianName.includes(q) ||
-        s.mood.toLowerCase().includes(q)
-    );
-  }, [isSearching, q]);
+    let base = ALL_SCALES;
+    if (flavorFilter !== 'all') {
+      base = base.filter((s) => classifyScaleFlavor(s) === flavorFilter);
+    }
+    if (q.length > 0) {
+      base = base.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          s.persianName.includes(q) ||
+          s.mood.toLowerCase().includes(q)
+      );
+    }
+    return [...base].sort((a, b) => FLAVOR_SORT_ORDER[classifyScaleFlavor(a)] - FLAVOR_SORT_ORDER[classifyScaleFlavor(b)]);
+  }, [flavorFilter, q]);
 
   const matchedChords = useMemo(() => {
-    if (!isSearching) return ALL_CHORD_DEFINITIONS;
+    if (!q.length) return ALL_CHORD_DEFINITIONS;
     return ALL_CHORD_DEFINITIONS.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.symbolSuffix.toLowerCase().includes(q) ||
         c.description.toLowerCase().includes(q)
     );
-  }, [isSearching, q]);
+  }, [q]);
 
   const matchedMoods = useMemo(
-    () => (isSearching ? ALL_MOODS.filter((m) => m.toLowerCase().includes(q)) : ALL_MOODS),
-    [isSearching, q]
+    () => (q.length ? ALL_MOODS.filter((m) => m.toLowerCase().includes(q)) : ALL_MOODS),
+    [q]
   );
 
   const matchedGenres = useMemo(
-    () => (isSearching ? ALL_GENRES.filter((g) => g.toLowerCase().includes(q)) : ALL_GENRES),
-    [isSearching, q]
+    () => (q.length ? ALL_GENRES.filter((g) => g.toLowerCase().includes(q)) : ALL_GENRES),
+    [q]
   );
+
+  const renderFlavorBadge = (sc: (typeof ALL_SCALES)[number]) => {
+    const flavor = classifyScaleFlavor(sc);
+    if (flavor === 'major') {
+      return (
+        <span className="shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300 border border-sky-300/60 dark:border-sky-400/30">
+          {lang === 'fa' ? 'ماژور' : 'MAJ'}
+        </span>
+      );
+    }
+    if (flavor === 'minor') {
+      return (
+        <span className="shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-pink-100 text-pink-800 dark:bg-pink-500/20 dark:text-pink-300 border border-pink-300/60 dark:border-pink-400/30">
+          {lang === 'fa' ? 'مینور' : 'MIN'}
+        </span>
+      );
+    }
+    if (flavor === 'oriental') {
+      return (
+        <span className="shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 border border-amber-300/60 dark:border-amber-400/30">
+          {lang === 'fa' ? 'شرقی' : 'MAQ'}
+        </span>
+      );
+    }
+    return (
+      <span className="shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-300">
+        {lang === 'fa' ? 'خاص' : 'SYM'}
+      </span>
+    );
+  };
 
   return (
     <AnimatePresence>
@@ -201,10 +288,46 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                   </button>
                 )}
               </div>
+              <div className="mt-2.5 grid grid-cols-4 gap-1" role="tablist" aria-label={lang === 'fa' ? 'فیلتر نوع گام' : 'Scale flavor filter'}>
+                {(
+                  [
+                    { id: 'all', labelFa: 'همه', labelEn: 'All' },
+                    { id: 'major', labelFa: 'ماژور', labelEn: 'Maj' },
+                    { id: 'minor', labelFa: 'مینور', labelEn: 'Min' },
+                    { id: 'oriental', labelFa: 'شرقی', labelEn: 'East' },
+                  ] as const
+                ).map((tab) => {
+                  const active = flavorFilter === tab.id;
+                  const activeClass =
+                    tab.id === 'major'
+                      ? 'bg-sky-500 text-white border-sky-500'
+                      : tab.id === 'minor'
+                      ? 'bg-pink-500 text-white border-pink-500'
+                      : tab.id === 'oriental'
+                      ? 'bg-amber-500 text-white border-amber-500'
+                      : 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white border-transparent';
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setFlavorFilter(tab.id)}
+                      className={`py-1 px-1 rounded-lg text-[10px] font-semibold border transition-colors ${
+                        active
+                          ? activeClass
+                          : 'bg-slate-100 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-white/12'
+                      }`}
+                    >
+                      {lang === 'fa' ? tab.labelFa : tab.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Expandable Tree Items */}
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-1 text-xs">
+            <div className="flex-1 overflow-y-auto p-2.5 pe-3 space-y-1 text-xs">
               {/* Music Theory -> Scales */}
               <div>
                 <button
@@ -213,11 +336,14 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                   className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/6 text-slate-900 dark:text-slate-100 font-semibold transition-colors duration-100"
                 >
                   <span>{t.treeScales}</span>
-                  <ChevronRight
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-100 ${
-                      expandedTop.scales || isSearching ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
-                    }`}
-                  />
+                  <span className="flex items-center gap-1.5">
+                    <span className="font-mono text-[10px] text-slate-500">{matchedScales.length}</span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-100 ${
+                        expandedTop.scales || isSearching ? 'rotate-90 text-[#0284C7] dark:text-[#38BDF8]' : isRtl ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </span>
                 </button>
 
                 <AnimatePresence initial={false}>
@@ -227,7 +353,7 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
                       transition={{ duration: 0.08, ease: 'easeOut' }}
-                      className="overflow-hidden ps-2 space-y-0.5"
+                      className="overflow-hidden ps-1.5 space-y-1"
                     >
                       {SCALE_GROUP_ORDER.map((groupId) => {
                         const groupLabel = SCALE_GROUP_LABELS[lang][groupId];
@@ -235,13 +361,21 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                         if (items.length === 0) return null;
                         const subKey = `scale-${groupId}`;
                         const isOpen = Boolean(expandedSub[subKey]) || isSearching;
+                        const headerTint =
+                          groupId === 'major'
+                            ? 'text-sky-700 dark:text-sky-300'
+                            : groupId === 'minor'
+                            ? 'text-pink-700 dark:text-pink-300'
+                            : groupId === 'iranian' || groupId === 'arabic'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-slate-700 dark:text-slate-300';
 
                         return (
                           <div key={groupId}>
                             <button
                               type="button"
                               onClick={() => toggleSub(subKey)}
-                              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-white/6 text-slate-700 dark:text-slate-300 font-medium transition-colors duration-100"
+                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-white/6 font-semibold transition-colors duration-100 ${headerTint}`}
                             >
                               <span className="truncate">{groupLabel}</span>
                               <span className="flex items-center gap-1.5 shrink-0">
@@ -261,7 +395,7 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                   animate={{ height: 'auto', opacity: 1 }}
                                   exit={{ height: 0, opacity: 0 }}
                                   transition={{ duration: 0.08 }}
-                                  className="overflow-hidden ps-2.5 border-s border-slate-200 dark:border-white/10 ms-2.5 space-y-0.5 py-0.5"
+                                  className="overflow-hidden ps-2 border-s-2 border-slate-200 dark:border-white/10 ms-2.5 space-y-0.5 py-1"
                                 >
                                   {items.map((sc) => {
                                     const active = sc.id === activeScaleId;
@@ -273,13 +407,16 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                           onSelectScale(sc.id);
                                           onClose();
                                         }}
-                                        className={`w-full text-start px-2.5 py-1.5 rounded-md transition-all duration-100 truncate ${
+                                        className={`w-full text-start px-2 py-1.5 rounded-md flex items-center justify-between gap-2 transition-all duration-100 ${
                                           active
                                             ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
-                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
+                                            : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
                                         }`}
                                       >
-                                        {lang === 'fa' ? sc.persianName : sc.name}
+                                        <span className="truncate">
+                                          {lang === 'fa' ? sc.persianName : sc.name}
+                                        </span>
+                                        {renderFlavorBadge(sc)}
                                       </button>
                                     );
                                   })}
@@ -368,29 +505,35 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                       tuning
                                     );
                                     return (
-                                      <button
+                                      <div
                                         key={ch.quality}
-                                        type="button"
-                                        onClick={() => {
-                                          onSelectChordQuality(ch.quality);
-                                          onClose();
-                                        }}
                                         className={`w-full text-start px-2.5 py-2 rounded-md flex flex-col gap-1.5 transition-all duration-100 ${
                                           active
                                             ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold border border-[#0284C7]/35 dark:border-[#38BDF8]/40'
                                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6 border border-transparent'
                                         }`}
                                       >
-                                        <div className="w-full flex items-center justify-between gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            onSelectChordQuality(ch.quality);
+                                            onClose();
+                                          }}
+                                          className="w-full flex items-center justify-between gap-2 text-start focus:outline-none"
+                                        >
                                           <span className="truncate">
                                             {lang === 'fa' ? ch.persianName : ch.name}
                                           </span>
                                           <span className="font-mono text-[10px] text-slate-700 dark:text-slate-300 shrink-0" dir="ltr">
                                             {chordSymbol}
                                           </span>
-                                        </div>
-                                        <CompactChordKeyboard notes={previewNotes} size="inline" />
-                                      </button>
+                                        </button>
+                                        <CompactChordKeyboard
+                                          notes={previewNotes}
+                                          size="inline"
+                                          chordLabel={chordSymbol}
+                                        />
+                                      </div>
                                     );
                                   })}
                                 </motion.div>

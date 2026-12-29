@@ -953,50 +953,50 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
             </button>
           </div>
 
-          {/* Detected Chord Readout */}
-          <div className="rounded-2xl bg-black/50 border border-white/12 p-5 text-center min-h-[140px] flex flex-col items-center justify-center">
+          {/* Detected Chord Readout (locked dimensions — never jumps or resizes while playing) */}
+          <div className="rounded-2xl bg-slate-100/90 dark:bg-black/50 border border-slate-300 dark:border-white/12 px-5 py-4 text-center h-[196px] flex flex-col items-center justify-center overflow-hidden">
             {liveDetection.primary ? (
-              <>
+              <div className="w-full h-full flex flex-col items-center justify-center gap-1">
                 <div
                   dir="ltr"
-                  className="text-4xl font-display font-bold tracking-tight text-[#38BDF8] drop-shadow-[0_0_24px_rgba(56,189,248,0.55)]"
+                  className="h-[46px] flex items-center justify-center text-4xl font-display font-bold tracking-tight text-[#0369A1] dark:text-[#38BDF8] drop-shadow-[0_0_24px_rgba(56,189,248,0.45)] truncate max-w-full"
                 >
                   {liveDetection.primary.symbol}
                 </div>
-                <div className="text-xs text-slate-300 mt-1.5">
+                <div className="h-[22px] flex items-center justify-center text-xs text-slate-700 dark:text-slate-300 truncate max-w-full">
                   {isFa ? liveDetection.primary.persianName : liveDetection.primary.name}
                 </div>
-                <div className="text-[11px] text-slate-400 mt-2 flex items-center gap-2 tabular-nums">
+                <div className="h-[22px] flex items-center justify-center text-[11px] text-slate-600 dark:text-slate-400 gap-2 tabular-nums">
                   <span>
                     <strong className="text-[#FF6A2B]">B</strong>{' '}
                     <span dir="ltr">{COMPACT_NOTE_12[liveDetection.primary.bassPitchClass12]}</span>
                   </span>
                   <span>·</span>
                   <span>
-                    <strong className="text-[#FFD43B]">R</strong>{' '}
+                    <strong className="text-[#D97706] dark:text-[#FFD43B]">R</strong>{' '}
                     <span dir="ltr">{COMPACT_NOTE_12[liveDetection.primary.rootPitchClass12]}</span>
                   </span>
                 </div>
-                {liveDetection.alternates.length > 0 && (
-                  <div className="text-[11px] text-slate-500 mt-1.5" dir="ltr">
-                    {isFa ? 'همچنین: ' : 'Also: '}
-                    {liveDetection.alternates.map((a) => a.symbol).join(' · ')}
-                  </div>
-                )}
-              </>
+                <div className="h-[20px] flex items-center justify-center text-[11px] text-slate-500 truncate max-w-full" dir="ltr">
+                  {liveDetection.alternates.length > 0
+                    ? `${isFa ? 'همچنین: ' : 'Also: '}${liveDetection.alternates.map((a) => a.symbol).join(' · ')}`
+                    : '\u00A0'}
+                </div>
+              </div>
             ) : liveDetection.singleNoteLabel ? (
-              <>
-                <div dir="ltr" className="text-3xl font-mono font-bold text-[#FFD43B]">
+              <div className="w-full h-full flex flex-col items-center justify-center gap-1">
+                <div dir="ltr" className="h-[46px] flex items-center justify-center text-3xl font-mono font-bold text-[#D97706] dark:text-[#FFD43B]">
                   {liveDetection.singleNoteLabel}
                 </div>
-                <div className="text-xs text-slate-400 mt-1">
+                <div className="h-[22px] flex items-center justify-center text-xs text-slate-600 dark:text-slate-400">
                   {isFa
                     ? 'نت تکی — یک یا دو نت دیگر برای تشکیل آکورد بگیرید'
                     : 'Single note — add more notes to detect a chord'}
                 </div>
-              </>
+                <div className="h-[42px]" aria-hidden="true" />
+              </div>
             ) : (
-              <div className="text-xs text-slate-400 leading-relaxed max-w-xs">
+              <div className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-xs">
                 {isFa
                   ? 'چند کلید را روی میدی کنترلر، کیبورد کامپیوتر (A S D F G H J) یا پیانوی پایین فشار دهید تا نام آکورد، نوت ریشه و بیس بلافاصله نمایش داده شود.'
                   : 'Play keys on your MIDI controller, computer keyboard (A S D F G H J), or piano below to detect chord, root, and bass.'}
@@ -1004,23 +1004,27 @@ export const LivePracticePanel: React.FC<LivePracticePanelProps> = ({
             )}
           </div>
 
-          {/* Active Notes & Scale-Lock Feedback */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
-              {activeNoteLabels.map((lbl, i) => (
-                <span
-                  key={`${lbl}-${i}`}
-                  className="font-mono font-semibold text-slate-100 bg-white/8 px-2 py-0.5 rounded-md border border-white/12"
-                >
-                  {lbl}
+          {/* Active Notes & Scale-Lock Feedback (fixed row height so layout never shifts) */}
+          <div className="h-[34px] flex items-center justify-between gap-2 text-xs overflow-hidden">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0" dir="ltr">
+              {activeNoteLabels.length > 0 ? (
+                activeNoteLabels.map((lbl, i) => (
+                  <span
+                    key={`${lbl}-${i}`}
+                    className="font-mono font-semibold text-slate-900 dark:text-slate-100 bg-slate-200/80 dark:bg-white/8 px-2 py-0.5 rounded-md border border-slate-300 dark:border-white/12 shrink-0"
+                  >
+                    {lbl}
+                  </span>
+                ))
+              ) : (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  {isFa ? 'نت فعالی فشرده نشده' : 'No active notes'}
                 </span>
-              ))}
+              )}
             </div>
-            {lastQuantizeNotice && (
-              <span className="text-[11px] font-mono text-[#EC4899]" dir="ltr">
-                Scale Lock: {lastQuantizeNotice}
-              </span>
-            )}
+            <span className="text-[11px] font-mono text-[#DB2777] dark:text-[#EC4899] shrink-0 whitespace-nowrap" dir="ltr">
+              {lastQuantizeNotice ? `Scale Lock: ${lastQuantizeNotice}` : ''}
+            </span>
           </div>
         </div>
 
