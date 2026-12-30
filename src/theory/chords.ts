@@ -612,6 +612,72 @@ export function buildChordVoicing(
   return sorted;
 }
 
+/**
+ * Derive a clean integer octave (2..6) from a set of MIDI note numbers,
+ * favoring the chord's center register.
+ */
+export function getReferenceOctaveFromMidis(midis: number[], fallbackOctave = 4): number {
+  if (midis.length === 0) return fallbackOctave;
+  const sorted = [...midis].sort((a, b) => a - b);
+  const center = sorted.reduce((acc, m) => acc + m, 0) / sorted.length;
+  return Math.max(2, Math.min(6, Math.floor(center / 12) - 1));
+}
+
+/**
+ * Align a chord voicing to the exact octave range of a previous chord's MIDI notes
+ * by shifting the whole chord by octaves (±12) and gently folding outer tones
+ * so suggested chords never jump abruptly into another octave.
+ */
+export function alignVoicingToReferenceOctave(
+  notes: VoicedNote[],
+  refMidis: number[],
+  minMidi = 24,
+  maxMidi = 96
+): VoicedNote[] {
+  if (notes.length === 0 || refMidis.length === 0) return notes;
+
+  const refSorted = [...refMidis].sort((a, b) => a - b);
+  const refCenter = refSorted.reduce((acc, m) => acc + m, 0) / refSorted.length;
+
+  const notesCenter = notes.reduce((acc, n) => acc + n.midi, 0) / notes.length;
+  // Choose whole-octave shift (±12) that places chord center closest to the previous chord
+  let shiftOctaves = Math.round((refCenter - notesCenter) / 12);
+  let shiftSemis = shiftOctaves * 12;
+
+  // Guard against pushing notes outside playable piano-roll range
+  const rawMin = Math.min(...notes.map((n) => n.midi));
+  const rawMax = Math.max(...notes.map((n) => n.midi));
+  while (rawMin + shiftSemis < minMidi && shiftSemis < 48) shiftSemis += 12;
+  while (rawMax + shiftSemis > maxMidi && shiftSemis > -48) shiftSemis -= 12;
+
+  // Keep chord tightly wrapped inside the previous chord's octave window (±8 semitones around center)
+  const lowBound = Math.max(minMidi, Math.floor(refCenter - 8));
+  const highBound = Math.min(maxMidi, Math.ceil(refCenter + 8));
+
+  const adjusted = notes.map((n) => {
+    let m = n.midi + shiftSemis;
+    // Only fold non-bass tones if they sit well outside the previous chord's octave band
+    if (!n.isBass) {
+      while (m > highBound && m - 12 >= minMidi) m -= 12;
+      while (m < lowBound && m + 12 <= maxMidi) m += 12;
+    }
+    const clampedMidi = Math.max(minMidi, Math.min(maxMidi, m));
+    return {
+      ...n,
+      midi: clampedMidi,
+      freqHz: midiAndCentsToHz(clampedMidi, n.centOffset),
+    };
+  });
+
+  const sorted = adjusted.sort((a, b) => a.midi + a.centOffset / 100 - (b.midi + b.centOffset / 100));
+  if (sorted.length > 0) {
+    sorted.forEach((n, i) => {
+      n.isBass = i === 0;
+    });
+  }
+  return sorted;
+}
+
 function classifyTriadFromDegrees(
   degrees: ResolvedScaleDegree[],
   degIndex: number,

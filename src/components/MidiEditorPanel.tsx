@@ -30,11 +30,17 @@ import { applySwingToTick, MIDI_PPQ } from '../midi/progressionEngine.ts';
 import { encodeMidiFile, inspectMidiBinary, type MicrotonalMidiMode } from '../midi/midiWriter.ts';
 import { getQuarterToneMeta, normalizePitchClass12, SELECTABLE_ROOTS } from '../theory/tuning.ts';
 import { detectChordFromMidiNotes, getScalePitchClasses12 } from '../theory/liveHarmony.ts';
-import { buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
+import {
+  alignVoicingToReferenceOctave,
+  buildChordVoicing,
+  formatChordSymbol,
+  getReferenceOctaveFromMidis,
+} from '../theory/chords.ts';
 import { ALL_SCALES, getScaleById } from '../theory/scales.ts';
 import { suggestNextChordsLocal, type SuggestedChordOption } from '../midi/genreLibrary.ts';
 import { fetchAiChordSuggestions } from '../api/aiChordApi.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
+import { useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 import {
   addMidiInputListener,
   connectMidiOutput,
@@ -138,6 +144,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   onExportMidi,
 }) => {
   const { lang, t } = useLanguage();
+  const autoPlayOnClick = useAutoPlayOnClick();
   const isFa = lang === 'fa';
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
@@ -160,6 +167,8 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   // FL Studio mouse navigation (middle-drag or Space+drag pan, Ctrl/Alt/Shift wheel)
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const spaceHeldRef = useRef<boolean>(false);
+  const spacePanUsedRef = useRef<boolean>(false);
+  const togglePlayRef = useRef<() => void>(() => {});
   const panDragRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
   const velocityScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -367,7 +376,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
           bassQuarterStep: det.primary.isSlash ? det.primary.bassPitchClass12 * 2 : undefined,
           beats: beatsPerBar,
           inversion: 0,
-          octaveShift: 0,
+          octaveShift: getReferenceOctaveFromMidis(midis, 4) - 4,
           velocity: 92,
           pattern: 'block',
         });
@@ -479,15 +488,40 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     }
   };
 
+  const getReferenceMidisForTick = useCallback(
+    (targetTick: number): number[] => {
+      const all = eventsRef.current;
+      if (all.length === 0) return [];
+      // Prefer the chord cluster immediately preceding targetTick
+      const prior = all.filter((ev) => ev.startTick < targetTick);
+      if (prior.length > 0) {
+        const lastStart = Math.max(...prior.map((ev) => ev.startTick));
+        const cluster = prior.filter((ev) => Math.abs(ev.startTick - lastStart) <= Math.max(MIDI_PPQ / 2, barTicks * 0.4));
+        if (cluster.length > 0) return cluster.map((ev) => ev.midi);
+        return prior.slice(-4).map((ev) => ev.midi);
+      }
+      // Fallback: nearest existing chord cluster anywhere in the Piano Roll
+      const firstStart = Math.min(...all.map((ev) => ev.startTick));
+      const nearest = all.filter((ev) => Math.abs(ev.startTick - firstStart) <= Math.max(MIDI_PPQ / 2, barTicks * 0.4));
+      return (nearest.length > 0 ? nearest : all.slice(0, 4)).map((ev) => ev.midi);
+    },
+    [barTicks]
+  );
+
   const handleInsertSuggestedChord = (option: SuggestedChordOption, startTick: number) => {
-    const voiced = buildChordVoicing(
+    const refMidis = getReferenceMidisForTick(startTick);
+    const refOctave = getReferenceOctaveFromMidis(refMidis, 4);
+    const rawVoiced = buildChordVoicing(
       option.rootQuarterStep,
       option.quality,
       tuning,
-      4,
+      refOctave,
       option.inversion,
       option.bassQuarterStep
     );
+    const voiced = refMidis.length > 0
+      ? alignVoicingToReferenceOctave(rawVoiced, refMidis, 24, 96)
+      : rawVoiced;
     const dur = Math.max(MIDI_PPQ, Math.round(beatsPerBar * MIDI_PPQ * 0.5));
     const newNotes: MidiNoteEvent[] = voiced.map((n, idx) => ({
       id: `ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
@@ -506,7 +540,9 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     pushUndoSnapshot();
     onUpdateEvents(merged);
     setSelectedIds(new Set(newNotes.map((n) => n.id)));
-    audioEngine.playChord(voiced, instrument, 92, 1.1);
+    if (autoPlayOnClick) {
+      audioEngine.playChord(voiced, instrument, 92, 1.1);
+    }
     setChordMenu(null);
   };
 
@@ -565,16 +601,47 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     return inspectMidiBinary(bytes);
   }, [events, rollBpm, timeSignature, microtonalMode]);
 
-  // Track Space key for FL Studio-style Space+Left-Drag panning
+  // Track Space key: tap toggles Studio Play/Pause; hold + left-drag pans viewport (FL Studio style)
   useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space') spaceHeldRef.current = true;
+      if (e.code === 'Space' || e.key === ' ') {
+        if (isEditable(e.target)) return;
+        e.preventDefault();
+        if (!e.repeat) {
+          spaceHeldRef.current = true;
+          spacePanUsedRef.current = false;
+        }
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') spaceHeldRef.current = false;
+      if (e.code === 'Space' || e.key === ' ') {
+        if (isEditable(e.target)) {
+          spaceHeldRef.current = false;
+          spacePanUsedRef.current = false;
+          return;
+        }
+        e.preventDefault();
+        const usedForPan = spacePanUsedRef.current;
+        spaceHeldRef.current = false;
+        spacePanUsedRef.current = false;
+        if (!usedForPan) {
+          togglePlayRef.current();
+        }
+      }
     };
     const onBlur = () => {
       spaceHeldRef.current = false;
+      spacePanUsedRef.current = false;
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -609,22 +676,26 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   }, []);
 
   const { minMidi, maxMidi, totalTicks } = useMemo(() => {
-    let min = 48;
-    let max = 76;
+    const BASE_MIN = 36; // C2 — always visible so placing notes never collapses the keyboard
+    const BASE_MAX = 84; // C6
+    let min = BASE_MIN;
+    let max = BASE_MAX;
+    let noteMin = 127;
+    let noteMax = 0;
     const configuredTicks = Math.max(barTicks, rollBarsLength * barTicks);
     let endMax = configuredTicks;
-    if (events.length > 0) {
-      min = 127;
-      max = 0;
-      for (const e of events) {
-        if (e.midi < min) min = e.midi;
-        if (e.midi > max) max = e.midi;
-        if (e.startTick + e.durationTick > endMax) endMax = e.startTick + e.durationTick;
-      }
+    for (const e of events) {
+      if (e.midi < noteMin) noteMin = e.midi;
+      if (e.midi > noteMax) noteMax = e.midi;
+      if (e.startTick + e.durationTick > endMax) endMax = e.startTick + e.durationTick;
     }
     for (const h of liveHeldNotes) {
-      if (h.midi < min) min = h.midi;
-      if (h.midi > max) max = h.midi;
+      if (h.midi < noteMin) noteMin = h.midi;
+      if (h.midi > noteMax) noteMax = h.midi;
+    }
+    if (noteMin <= noteMax) {
+      min = Math.min(BASE_MIN, noteMin);
+      max = Math.max(BASE_MAX, noteMax);
     }
     if (rollRecording) {
       endMax = Math.max(endMax, playheadTick + MIDI_PPQ * 8);
@@ -633,20 +704,20 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     }
 
     if (octaveRange !== 'auto') {
-      const center = events.length > 0 ? Math.round((min + max) / 2) : 60;
-      const halfSpan = Math.floor((octaveRange * 12) / 2);
-      const rMin = Math.max(12, Math.min(96 - octaveRange * 12, center - halfSpan));
-      const rMax = Math.min(108, rMin + octaveRange * 12);
+      const span = octaveRange * 12;
+      const halfSpan = Math.floor(span / 2);
+      const rMin = Math.max(12, Math.min(96 - span, 60 - halfSpan));
+      const rMax = Math.min(108, rMin + span);
       return {
-        minMidi: Math.min(rMin, min),
-        maxMidi: Math.max(rMax, max),
+        minMidi: noteMin <= noteMax ? Math.min(rMin, noteMin - 1) : rMin,
+        maxMidi: noteMin <= noteMax ? Math.max(rMax, noteMax + 1) : rMax,
         totalTicks: Math.max(configuredTicks, endMax),
       };
     }
 
     return {
-      minMidi: Math.max(24, min - 3),
-      maxMidi: Math.min(96, max + 3),
+      minMidi: Math.max(24, min === BASE_MIN ? BASE_MIN : min - 2),
+      maxMidi: Math.min(96, max === BASE_MAX ? BASE_MAX : max + 2),
       totalTicks: Math.max(configuredTicks, endMax),
     };
   }, [events, liveHeldNotes, rollRecording, playheadTick, barTicks, rollBarsLength, octaveRange]);
@@ -670,6 +741,30 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     pitchRows.forEach((m, idx) => map.set(m, idx));
     return map;
   }, [pitchRows]);
+
+  // Live sounding/held MIDI pitches for lighting up the side piano keys
+  const activeKeyMidis = useMemo(() => {
+    const set = new Set<number>();
+    if (activeNoteIds.size > 0) {
+      for (const ev of events) {
+        if (activeNoteIds.has(ev.id)) set.add(ev.midi);
+      }
+    }
+    for (const h of liveHeldNotes) set.add(h.midi);
+    return set;
+  }, [activeNoteIds, events, liveHeldNotes]);
+
+  // Center Piano Roll vertically on Middle C (C4) once on mount so users start right in the chord octave
+  const hasCenteredRollRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (hasCenteredRollRef.current) return;
+    const scroller = scrollContainerRef.current;
+    const c4Idx = pitchRowIndexMap.get(60);
+    if (!scroller || c4Idx === undefined) return;
+    const targetTop = Math.max(0, c4Idx * rowHeight - scroller.clientHeight * 0.45);
+    scroller.scrollTop = targetTop;
+    hasCenteredRollRef.current = true;
+  }, [pitchRowIndexMap, rowHeight]);
 
   const totalBeats = Math.ceil(totalTicks / MIDI_PPQ);
   const effectiveTicks = totalBeats * MIDI_PPQ;
@@ -901,7 +996,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     return unsub;
   }, [onUpdateEvents]);
 
-  const handleTogglePlay = () => {
+  const handleTogglePlay = useCallback(() => {
     if (rollRecording) {
       stopRoll();
       return;
@@ -915,7 +1010,11 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     prevTickRef.current = playheadTick - 1;
     lastMetroBeatRef.current = -1;
     setRollPlaying(true);
-  };
+  }, [rollRecording, rollPlaying, playheadTick, stopRoll, pauseRoll]);
+
+  useEffect(() => {
+    togglePlayRef.current = handleTogglePlay;
+  }, [handleTogglePlay]);
 
   const handleToggleRecord = () => {
     if (rollRecording) {
@@ -1085,6 +1184,9 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     // FL Studio middle-mouse drag OR Space + left-drag pans viewport
     if ((e.button === 1 || (e.button === 0 && spaceHeldRef.current)) && scrollContainerRef.current) {
       e.preventDefault();
+      if (e.button === 0 && spaceHeldRef.current) {
+        spacePanUsedRef.current = true;
+      }
       panDragRef.current = {
         startX: e.clientX,
         startY: e.clientY,
@@ -1745,10 +1847,10 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
           style={{ height: `${rollViewportHeight}px` }}
           className={`overflow-auto ${isPanning ? 'cursor-grabbing' : ''}`}
         >
-          <div className="flex" style={{ width: `${gridWidthPx + 64}px` }}>
-            {/* Sticky Piano Key Column */}
-            <div className="w-16 shrink-0 border-r border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0E1422] sticky left-0 z-30">
-              <div className="h-6 border-b border-slate-300 dark:border-white/15 text-[10px] font-semibold text-slate-700 dark:text-slate-400 flex items-center justify-center">
+          <div className="flex" style={{ width: `${gridWidthPx + 88}px` }}>
+            {/* Sticky Realistic Piano Keybed Column */}
+            <div className="w-[88px] shrink-0 border-r-2 border-slate-400/80 dark:border-slate-600/80 bg-slate-200 dark:bg-[#0B101B] sticky left-0 z-30 shadow-[4px_0_12px_rgba(15,23,42,0.12)] dark:shadow-[4px_0_14px_rgba(0,0,0,0.45)]">
+              <div className="h-6 border-b border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0E1422] text-[10px] font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-center">
                 {t.pitchHeader}
               </div>
               {pitchRows.map((m) => {
@@ -1758,29 +1860,86 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
                 const inScale = scalePcs ? scalePcs.has(pc) : false;
                 const isRoot = scalePcs ? pc === rootPc12 : false;
                 const isC = pc === 0;
+                const isActiveKey = activeKeyMidis.has(m);
+                const noteName = `${NOTE_NAMES[pc]}${oct}`;
+
                 return (
                   <button
                     key={m}
                     type="button"
-                    onClick={() => audioEngine.triggerNote(m, 0, instrument, 92, 0.45)}
+                    onClick={() => audioEngine.triggerNote(m, 0, instrument, 94, 0.5)}
                     style={{ height: `${rowHeight}px` }}
-                    className={`w-full px-2 text-[10px] font-mono tabular-nums flex items-center justify-between border-b border-slate-200 dark:border-white/8 transition-colors duration-75 ${
-                      isRoot
-                        ? 'text-white font-bold bg-purple-700 dark:bg-purple-600'
-                        : inScale
-                        ? 'text-white font-semibold bg-purple-500/90 dark:bg-purple-500/75'
-                        : isC
-                        ? 'text-slate-900 dark:text-slate-100 font-bold bg-slate-200/80 dark:bg-white/[0.08]'
+                    className={`relative w-full overflow-hidden flex items-center text-[10px] font-mono tabular-nums select-none transition-all duration-75 ${
+                      isC
+                        ? 'border-b-2 border-slate-400 dark:border-slate-500'
+                        : 'border-b border-slate-300/90 dark:border-slate-400/45'
+                    } ${
+                      isActiveKey
+                        ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white font-bold'
+                        : isRoot
+                        ? 'bg-gradient-to-r from-purple-700 to-purple-600 text-white font-bold'
+                        : inScale && !isBlack
+                        ? 'bg-gradient-to-r from-purple-400 to-purple-500 text-white font-semibold'
                         : isBlack
-                        ? 'text-white bg-slate-800 dark:bg-[#141A29]'
-                        : 'text-slate-700 dark:text-slate-300 bg-white dark:bg-[#0D1320] hover:bg-purple-50 dark:hover:bg-white/10'
+                        ? 'bg-gradient-to-r from-[#F1F5F9] to-[#CBD5E1] text-white'
+                        : 'bg-gradient-to-r from-white via-slate-50 to-[#DCE3EC] hover:from-sky-50 hover:to-sky-100 text-slate-900'
                     }`}
                   >
-                    <span className={isBlack || inScale || isRoot ? 'text-white' : ''}>
-                      {NOTE_NAMES[pc]}
-                      {oct}
-                    </span>
-                    <span className={`text-[9px] ${isBlack || inScale || isRoot ? 'text-white/80' : 'opacity-65'}`}>{m}</span>
+                    {/* Sculpted 3D Black Key Cap */}
+                    {isBlack && (
+                      <span
+                        className={`h-full w-[64%] rounded-r-[4px] border-r border-y flex items-center justify-between px-1.5 shadow-[2px_1px_4px_rgba(0,0,0,0.45)] transition-colors ${
+                          isActiveKey
+                            ? 'bg-gradient-to-r from-[#0284C7] to-[#EC4899] border-white/60 text-white'
+                            : isRoot
+                            ? 'bg-gradient-to-r from-purple-800 to-purple-600 border-purple-300/70 text-white'
+                            : inScale
+                            ? 'bg-gradient-to-r from-purple-600 to-purple-500 border-purple-200/70 text-white'
+                            : 'bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-[#334155] border-[#475569] text-white hover:from-[#1E293B] hover:to-[#475569]'
+                        }`}
+                      >
+                        <span className="font-bold leading-none tracking-tight text-white">
+                          {noteName}
+                        </span>
+                      </span>
+                    )}
+
+                    {/* White Key Label + subtle MIDI number on right lip */}
+                    {!isBlack && (
+                      <span className="w-full h-full flex items-center justify-between px-1.5">
+                        <span
+                          className={`leading-none ${
+                            isActiveKey || isRoot || inScale
+                              ? 'text-white font-bold'
+                              : isC
+                              ? 'text-[#0369A1] font-extrabold'
+                              : 'text-slate-900 font-semibold'
+                          }`}
+                        >
+                          {noteName}
+                        </span>
+                        <span
+                          className={`text-[9px] leading-none ${
+                            isActiveKey || isRoot || inScale
+                              ? 'text-white/85'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {m}
+                        </span>
+                      </span>
+                    )}
+
+                    {/* Subtle white trough & MIDI number beside black key */}
+                    {isBlack && (
+                      <span
+                        className={`flex-1 text-right pr-1 text-[8px] leading-none ${
+                          isActiveKey || isRoot ? 'text-white/85' : 'text-slate-600'
+                        }`}
+                      >
+                        {m}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -2031,7 +2190,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
 
         {/* Standalone Synced Velocity Lane (sits cleanly BELOW the grid viewport) */}
         <div dir="ltr" className="flex shrink-0 bg-slate-50 dark:bg-[#0B101C]">
-          <div className="w-16 shrink-0 border-r border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-[#0E1422] flex flex-col items-center justify-center text-[9px] font-mono font-bold text-slate-600 dark:text-slate-400 select-none">
+          <div className="w-[88px] shrink-0 border-r-2 border-slate-400/80 dark:border-slate-600/80 bg-slate-100 dark:bg-[#0E1422] flex flex-col items-center justify-center text-[9px] font-mono font-bold text-slate-600 dark:text-slate-400 select-none">
             <span>VEL</span>
             {selectedNote && (
               <span className="text-[#0369A1] dark:text-[#38BDF8] mt-0.5">{selectedNote.velocity}</span>
@@ -2173,31 +2332,60 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
 
               <div className="space-y-1">
                 {chordMenu.suggestions.map((opt) => (
-                  <button
+                  <div
                     key={opt.id}
-                    type="button"
-                    onClick={() => handleInsertSuggestedChord(opt, chordMenu.targetTick)}
-                    className="w-full text-start px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-[#0369A1] dark:hover:border-[#38BDF8] bg-slate-50 dark:bg-white/[0.04] hover:bg-sky-50 dark:hover:bg-[#38BDF8]/12 transition-colors flex items-center justify-between gap-2"
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-[#0369A1] dark:hover:border-[#38BDF8] bg-slate-50 dark:bg-white/[0.04] hover:bg-sky-50 dark:hover:bg-[#38BDF8]/12 transition-colors flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-bold text-xs text-[#0369A1] dark:text-[#38BDF8]" dir="ltr">
-                          {opt.symbol}
-                        </span>
-                        {opt.degreeLabel && (
-                          <span className="text-[10px] font-mono text-[#BE185D] dark:text-[#F472B6]" dir="ltr">
-                            {opt.degreeLabel}
+                    <button
+                      type="button"
+                      onClick={() => handleInsertSuggestedChord(opt, chordMenu.targetTick)}
+                      className="flex-1 min-w-0 text-start flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-xs text-[#0369A1] dark:text-[#38BDF8]" dir="ltr">
+                            {opt.symbol}
                           </span>
-                        )}
+                          {opt.degreeLabel && (
+                            <span className="text-[10px] font-mono text-[#BE185D] dark:text-[#F472B6]" dir="ltr">
+                              {opt.degreeLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                          {isFa ? opt.reasonFa : opt.reasonEn}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
-                        {isFa ? opt.reasonFa : opt.reasonEn}
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
-                      {isFa ? '+ درج' : '+ Add'}
-                    </span>
-                  </button>
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                        {isFa ? '+ درج' : '+ Add'}
+                      </span>
+                    </button>
+                    {!autoPlayOnClick && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const refMidis = getReferenceMidisForTick(chordMenu.targetTick);
+                          const refOctave = getReferenceOctaveFromMidis(refMidis, 4);
+                          const raw = buildChordVoicing(
+                            opt.rootQuarterStep,
+                            opt.quality,
+                            tuning,
+                            refOctave,
+                            opt.inversion,
+                            opt.bassQuarterStep
+                          );
+                          const aligned = refMidis.length > 0 ? alignVoicingToReferenceOctave(raw, refMidis) : raw;
+                          audioEngine.playChord(aligned, instrument, 92, 1.1);
+                        }}
+                        title={isFa ? `پخش ${opt.symbol}` : `Play ${opt.symbol}`}
+                        aria-label={isFa ? `پخش ${opt.symbol}` : `Play ${opt.symbol}`}
+                        className="p-1.5 rounded-lg bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/10 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200 shrink-0 transition-colors"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
 

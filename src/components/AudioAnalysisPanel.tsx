@@ -8,12 +8,14 @@ import {
   FileAudio,
   Globe,
   HardDrive,
+  ListMusic,
   Pause,
   Play,
   Sparkles,
   Upload,
   AlertTriangle,
 } from 'lucide-react';
+import { MixLibraryBatchPanel } from './MixLibraryBatchPanel.tsx';
 import {
   analyzeAudioFileOffline,
   buildAnalysisDescription,
@@ -52,6 +54,7 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
   const { lang } = useLanguage();
   const isFa = lang === 'fa';
 
+  const [viewTab, setViewTab] = useState<'batch' | 'single'>('batch');
   const [mode, setMode] = useState<'offline' | 'online'>('offline');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -386,8 +389,47 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
         className="hidden"
       />
 
-      {/* Top Upload & Mode Switcher Card */}
-      <section className="liquid-glass rounded-3xl p-5 md:p-6 flex flex-col gap-4">
+      {/* Top View Switcher: Batch Library (Mixed In Key style) vs Single-Track Analyzer */}
+      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl liquid-glass w-fit">
+        <button
+          type="button"
+          onClick={() => setViewTab('batch')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewTab === 'batch'
+              ? 'bg-gradient-to-r from-[#0369A1] to-[#2563EB] text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-white/10'
+          }`}
+        >
+          <ListMusic className="w-4 h-4" />
+          <span>{isFa ? 'صف آنالیز و لایبرری (تا ۱۰ ترک)' : 'Batch Queue & Library (Max 10)'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewTab('single')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            viewTab === 'single'
+              ? 'bg-gradient-to-r from-[#2563EB] to-[#DB2777] text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-white/10'
+          }`}
+        >
+          <AudioWaveform className="w-4 h-4" />
+          <span>{isFa ? 'آنالیز دقیق تکی' : 'Single Track Analyzer'}</span>
+        </button>
+      </div>
+
+      {viewTab === 'batch' && (
+        <MixLibraryBatchPanel
+          onOpenInSingleAnalyzer={(file) => {
+            setViewTab('single');
+            void runAnalysis(file, mode);
+          }}
+        />
+      )}
+
+      {viewTab === 'single' && (
+        <>
+          {/* Top Upload & Mode Switcher Card */}
+          <section className="liquid-glass rounded-3xl p-5 md:p-6 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -951,6 +993,8 @@ export const AudioAnalysisPanel: React.FC<AudioAnalysisPanelProps> = ({
             </section>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -18,7 +18,7 @@ import type {
   VoicedNote,
 } from '../theory/types.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
-import { CompactChordKeyboard } from './CompactChordKeyboard.tsx';
+import { CompactChordKeyboard, useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 
 interface TheoryExplorerProps {
@@ -66,6 +66,7 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
   onAddChordToProgression,
 }) => {
   const { lang, t } = useLanguage();
+  const autoPlayOnClick = useAutoPlayOnClick();
   const scale = useMemo(() => (scaleId ? getScaleById(scaleId) : null), [scaleId]);
   const harmonized = useMemo(
     () => (scaleId ? harmonizeScale(scaleId, rootQuarterStep, tuning) : []),
@@ -80,9 +81,15 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
     activeChord.bassQuarterStep
   );
 
-  const handleAuditionHarmonized = (ch: HarmonizedChord) => {
+  const playHarmonizedNow = (ch: HarmonizedChord) => {
     const voiced = buildChordVoicing(ch.rootQuarterStep, ch.quality, tuning, activeChord.octave, 0);
     audioEngine.playChord(voiced, instrument, 94, 1.3);
+  };
+
+  const handleAuditionHarmonized = (ch: HarmonizedChord) => {
+    if (autoPlayOnClick) {
+      playHarmonizedNow(ch);
+    }
     onSelectCustomChord(ch.rootQuarterStep, ch.quality, 0, undefined);
   };
 
@@ -182,8 +189,31 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
                         <span className="text-xs font-mono text-slate-400" dir="ltr">{ch.romanNumeral}</span>
                         <span className="text-[11px] text-slate-500 truncate">{ch.harmonicFunction}</span>
                       </div>
-                      <div className="mt-1.5 text-base font-semibold text-slate-100 truncate" dir="ltr">
-                        {ch.displaySymbol}
+                      <div className="mt-1.5 flex items-center justify-between gap-1.5">
+                        <div className="text-base font-key font-semibold text-slate-100 truncate" dir="ltr">
+                          {ch.displaySymbol}
+                        </div>
+                        {!autoPlayOnClick && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              playHarmonizedNow(ch);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                playHarmonizedNow(ch);
+                              }
+                            }}
+                            title={lang === 'fa' ? `پخش ${ch.displaySymbol}` : `Play ${ch.displaySymbol}`}
+                            className="p-1.5 rounded-lg bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/12 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200 shrink-0 transition-colors cursor-pointer"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-400 truncate mt-0.5" dir="ltr">
                         {previewNotes.map((n) => n.shortName).join(' – ')}
@@ -195,6 +225,7 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
                       octaveLabel={previewMeta}
                       chordLabel={ch.displaySymbol}
                       className="mt-2.5"
+                      onClick={() => handleAuditionHarmonized(ch)}
                     />
                     <button
                       type="button"
@@ -319,6 +350,7 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
               notes={activeChord.notes}
               size="card"
               chordLabel={displayCustomSymbol}
+              onClick={() => audioEngine.playChord(activeChord.notes, instrument, 96, 1.4)}
               octaveLabel={`C${activeChord.octave} · ${
                 activeChord.inversion === 0
                   ? t.invRoot

@@ -7,26 +7,29 @@ interface PreviewStudioContextValue {
   instrument: InstrumentType;
   bpm: number;
   timeSignature: TimeSignature;
+  autoPlayOnClick: boolean;
 }
 
 /**
- * Shared visual instrument + transport context so every compact chord preview card
- * automatically switches between Miniature Piano Keyboard and Miniature Guitar Fretboard
- * AND supports dragging a 1-bar MIDI file at current BPM directly into external DAWs.
+ * Shared visual instrument + transport + auto-play context so every compact chord preview card
+ * automatically switches between Miniature Piano Keyboard and Miniature Guitar Fretboard,
+ * supports dragging a 1-bar MIDI file, and respects the Settings auto-play toggle.
  */
 const PreviewInstrumentContext = createContext<PreviewStudioContextValue>({
   instrument: 'piano',
   bpm: 120,
   timeSignature: '4/4',
+  autoPlayOnClick: true,
 });
 
 export const PreviewInstrumentProvider: React.FC<{
   instrument: InstrumentType;
   bpm?: number;
   timeSignature?: TimeSignature;
+  autoPlayOnClick?: boolean;
   children: React.ReactNode;
-}> = ({ instrument, bpm = 120, timeSignature = '4/4', children }) => (
-  <PreviewInstrumentContext.Provider value={{ instrument, bpm, timeSignature }}>
+}> = ({ instrument, bpm = 120, timeSignature = '4/4', autoPlayOnClick = true, children }) => (
+  <PreviewInstrumentContext.Provider value={{ instrument, bpm, timeSignature, autoPlayOnClick }}>
     {children}
   </PreviewInstrumentContext.Provider>
 );
@@ -40,6 +43,10 @@ export function usePreviewTransport(): { bpm: number; timeSignature: TimeSignatu
   return { bpm: ctx.bpm, timeSignature: ctx.timeSignature };
 }
 
+export function useAutoPlayOnClick(): boolean {
+  return useContext(PreviewInstrumentContext).autoPlayOnClick;
+}
+
 interface CompactChordKeyboardProps {
   notes: VoicedNote[];
   size?: 'card' | 'inline';
@@ -48,6 +55,8 @@ interface CompactChordKeyboardProps {
   className?: string;
   /** Optional explicit override; otherwise follows global active Piano / Guitar mode */
   instrumentOverride?: InstrumentType;
+  /** Optional click handler so clicking the chord diagram directly plays or selects it */
+  onClick?: () => void;
 }
 
 const WHITE_KEY_PCS = [
@@ -81,7 +90,8 @@ const CompactGuitarFretboard: React.FC<{
   octaveLabel?: string;
   chordLabel?: string;
   className?: string;
-}> = ({ notes, size, octaveLabel, chordLabel, className = '' }) => {
+  onClick?: () => void;
+}> = ({ notes, size, octaveLabel, chordLabel, className = '', onClick }) => {
   const isInline = size === 'inline';
   const { bpm, timeSignature } = usePreviewTransport();
   const dragLabel = chordLabel ?? notes.map((n) => n.shortName).join('-');
@@ -134,14 +144,41 @@ const CompactGuitarFretboard: React.FC<{
 
   return (
     <div
-      className={`w-full select-none cursor-grab active:cursor-grabbing ${className}`}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={
+        onClick
+          ? (e) => {
+              e.stopPropagation();
+              onClick();
+            }
+          : undefined
+      }
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                onClick();
+              }
+            }
+          : undefined
+      }
+      className={`w-full select-none ${
+        onClick ? 'cursor-pointer hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] rounded-md transition-all' : 'cursor-grab'
+      } active:cursor-grabbing ${className}`}
       dir="ltr"
       draggable={notes.length > 0}
       onDragStart={(e) => {
         e.stopPropagation();
         attachChordMidiDragData(e, notes, bpm, timeSignature, dragLabel);
       }}
-      title={`${dragLabel} — Drag to DAW (1 bar @ ${bpm} BPM)`}
+      title={
+        onClick
+          ? `${dragLabel} — Click to play / Drag to DAW (1 bar @ ${bpm} BPM)`
+          : `${dragLabel} — Drag to DAW (1 bar @ ${bpm} BPM)`
+      }
     >
       <div
         className={`relative w-full ${isInline ? 'h-7' : 'h-11'} rounded-md bg-slate-100 dark:bg-slate-900/90 border border-slate-300 dark:border-white/15 flex items-center justify-center overflow-hidden px-1`}
@@ -277,6 +314,7 @@ export const CompactChordKeyboard: React.FC<CompactChordKeyboardProps> = ({
   chordLabel,
   className = '',
   instrumentOverride,
+  onClick,
 }) => {
   const ctxInstrument = usePreviewInstrument();
   const { bpm, timeSignature } = usePreviewTransport();
@@ -309,6 +347,7 @@ export const CompactChordKeyboard: React.FC<CompactChordKeyboardProps> = ({
         octaveLabel={octaveLabel}
         chordLabel={dragLabel}
         className={className}
+        onClick={onClick}
       />
     );
   }
@@ -318,14 +357,41 @@ export const CompactChordKeyboard: React.FC<CompactChordKeyboardProps> = ({
 
   return (
     <div
-      className={`w-full select-none cursor-grab active:cursor-grabbing ${className}`}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={
+        onClick
+          ? (e) => {
+              e.stopPropagation();
+              onClick();
+            }
+          : undefined
+      }
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                onClick();
+              }
+            }
+          : undefined
+      }
+      className={`w-full select-none ${
+        onClick ? 'cursor-pointer hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] rounded-md transition-all' : 'cursor-grab'
+      } active:cursor-grabbing ${className}`}
       dir="ltr"
       draggable={notes.length > 0}
       onDragStart={(e) => {
         e.stopPropagation();
         attachChordMidiDragData(e, notes, bpm, timeSignature, dragLabel);
       }}
-      title={`${dragLabel} — Drag to DAW (1 bar @ ${bpm} BPM)`}
+      title={
+        onClick
+          ? `${dragLabel} — Click to play / Drag to DAW (1 bar @ ${bpm} BPM)`
+          : `${dragLabel} — Drag to DAW (1 bar @ ${bpm} BPM)`
+      }
     >
       <div
         className={`relative w-full ${heightClass} rounded-md bg-slate-200 dark:bg-black/60 border border-slate-300 dark:border-white/12 p-[2px] overflow-hidden`}

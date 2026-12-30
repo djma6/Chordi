@@ -358,3 +358,150 @@ export async function extractCoverArtFromAudioFile(file: File): Promise<string |
   }
   return null;
 }
+
+function decodeId3TextFrame(bytes: Uint8Array, start: number, end: number): string {
+  if (end <= start + 1) return '';
+  const encoding = bytes[start];
+  const payload = bytes.subarray(start + 1, end);
+  try {
+    let text = '';
+    if (encoding === 0) {
+      // ISO-8859-1 / Latin-1
+      text = new TextDecoder('iso-8859-1').decode(payload);
+    } else if (encoding === 1) {
+      // UTF-16 with BOM
+      if (payload.length >= 2 && payload[0] === 0xfe && payload[1] === 0xff) {
+        text = new TextDecoder('utf-16be').decode(payload.subarray(2));
+      } else if (payload.length >= 2 && payload[0] === 0xff && payload[1] === 0xfe) {
+        text = new TextDecoder('utf-16le').decode(payload.subarray(2));
+      } else {
+        text = new TextDecoder('utf-16le').decode(payload);
+      }
+    } else if (encoding === 2) {
+      text = new TextDecoder('utf-16be').decode(payload);
+    } else {
+      text = new TextDecoder('utf-8').decode(payload);
+    }
+    return text.replace(/\0+/g, '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function parseArtistTitleFromFilename(fileName: string): { artist: string; title: string } {
+  const dot = fileName.lastIndexOf('.');
+  let base = dot > 0 ? fileName.slice(0, dot) : fileName;
+  base = base.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  // Strip leading track numbers like "01 - " or "03. "
+  base = base.replace(/^\d{1,3}\s*[.\-)]\s*/, '').trim();
+  const dashIdx = base.indexOf(' - ');
+  if (dashIdx > 0 && dashIdx < base.length - 3) {
+    return {
+      artist: base.slice(0, dashIdx).trim(),
+      title: base.slice(dashIdx + 3).trim(),
+    };
+  }
+  return { artist: '', title: base || fileName };
+}
+
+async function resizeImageUrlToThumbnail(objectUrl: string, size = 72): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(undefined);
+          return;
+        }
+        // Center-crop square cover art
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = objectUrl;
+  });
+}
+
+/**
+ * Extracts compact metadata (title, artist, resized 72x72 JPEG cover thumbnail)
+ * for high-scale persistent DJ libraries (1,000+ tracks).
+ */
+export async function extractTrackMetadataFromAudioFile(
+  file: File
+): Promise<{ title: string; artist: string; coverDataUrl?: string }> {
+  const fallback = parseArtistTitleFromFilename(file.name);
+  let title = '';
+  let artist = '';
+
+  try {
+    const sliceLen = Math.min(file.size, 512 * 1024);
+    const bytes = new Uint8Array(await file.slice(0, sliceLen).arrayBuffer());
+
+    if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+      const versionMajor = bytes[3];
+      const tagSize = readSyncSafeInt(bytes, 6);
+      const tagEnd = Math.min(bytes.length, 10 + tagSize);
+      const flags = bytes[5];
+      let pos = 10;
+
+      if ((flags & 0x40) !== 0 && pos + 4 <= tagEnd) {
+        const extSize =
+          versionMajor === 4 ? readSyncSafeInt(bytes, pos) : readBigEndianUint32(bytes, pos);
+        pos += versionMajor === 4 ? extSize : 4 + extSize;
+      }
+
+      while (pos + 10 <= tagEnd) {
+        if (bytes[pos] === 0) break;
+        const frameId = String.fromCharCode(
+          bytes[pos],
+          bytes[pos + 1],
+          bytes[pos + 2],
+          bytes[pos + 3]
+        );
+        const frameSize =
+          versionMajor === 4
+            ? readSyncSafeInt(bytes, pos + 4)
+            : readBigEndianUint32(bytes, pos + 4);
+        if (frameSize <= 0 || pos + 10 + frameSize > tagEnd) break;
+
+        if (frameId === 'TIT2' && !title) {
+          title = decodeId3TextFrame(bytes, pos + 10, pos + 10 + frameSize);
+        } else if (frameId === 'TPE1' && !artist) {
+          artist = decodeId3TextFrame(bytes, pos + 10, pos + 10 + frameSize);
+        }
+        if (title && artist) break;
+        pos += 10 + frameSize;
+      }
+    }
+  } catch {
+    // Ignore tag parse failures and use filename fallback
+  }
+
+  let coverDataUrl: string | undefined;
+  try {
+    const coverObjUrl = await extractCoverArtFromAudioFile(file);
+    if (coverObjUrl) {
+      coverDataUrl = await resizeImageUrlToThumbnail(coverObjUrl, 72);
+      URL.revokeObjectURL(coverObjUrl);
+    }
+  } catch {
+    coverDataUrl = undefined;
+  }
+
+  return {
+    title: (title || fallback.title).slice(0, 140),
+    artist: (artist || fallback.artist).slice(0, 120),
+    coverDataUrl,
+  };
+}
+

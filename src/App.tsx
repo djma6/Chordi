@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AudioWaveform,
   BookOpen,
@@ -97,6 +98,7 @@ import { TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 type WorkspaceTab = 'theory' | 'scales' | 'cube' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
 
 const THEME_STORAGE_KEY = 'chordi_theme_v1';
+const AUTO_PLAY_STORAGE_KEY = 'chordi_auto_play_v1';
 
 const PIANO_ROLL_STORAGE_KEY = 'chordi_piano_roll_v1';
 const LIBRARY_STORAGE_KEY = 'chordi_my_library_v1';
@@ -155,7 +157,17 @@ export default function App() {
   const [showTreeDrawer, setShowTreeDrawer] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isTuningMenuOpen, setIsTuningMenuOpen] = useState<boolean>(false);
-  const [openNavGroup, setOpenNavGroup] = useState<'theory' | 'compose' | 'practice' | null>(null);
+  const [openNavGroup, setOpenNavGroup] = useState<'harmony' | 'compose' | 'practice' | null>(null);
+  const [tuningPopoverPos, setTuningPopoverPos] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 288,
+  });
+  const [navPopoverPos, setNavPopoverPos] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 204,
+  });
   const [isFloatingPlayerExpanded, setIsFloatingPlayerExpanded] = useState<boolean>(false);
   const [isScrolled, setIsScrolled] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -178,6 +190,24 @@ export default function App() {
       // Ignore
     }
   }, [theme]);
+
+  const [autoPlayOnClick, setAutoPlayOnClick] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_PLAY_STORAGE_KEY);
+      if (saved === 'false') return false;
+    } catch {
+      // Ignore
+    }
+    return true;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_PLAY_STORAGE_KEY, String(autoPlayOnClick));
+    } catch {
+      // Ignore
+    }
+  }, [autoPlayOnClick]);
 
   // Clean standard startup defaults on every launch (general settings reset; Piano Roll & Library persist)
   const [scaleId, setScaleId] = useState<string | null>(null);
@@ -282,7 +312,17 @@ export default function App() {
   });
 
   const tuningDropdownRef = useRef<HTMLDivElement | null>(null);
+  const tuningButtonRef = useRef<HTMLButtonElement | null>(null);
+  const tuningPopoverRef = useRef<HTMLDivElement | null>(null);
   const headerNavRef = useRef<HTMLElement | null>(null);
+  const navButtonRefs = useRef<Record<'harmony' | 'compose' | 'practice', HTMLButtonElement | null>>({
+    harmony: null,
+    compose: null,
+    practice: null,
+  });
+  const navPopoverRef = useRef<HTMLDivElement | null>(null);
+  const scalesSectionRef = useRef<HTMLDivElement | null>(null);
+  const theorySectionRef = useRef<HTMLDivElement | null>(null);
   const playbackTimersRef = useRef<number[]>([]);
   const heldKeyToQuantizedRef = useRef<Map<string, number>>(new Map());
   const sessionStartRef = useRef<number>(Date.now());
@@ -414,14 +454,66 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [bars.length, myLibrary.length, lastBackupAt, isFa]);
 
+  // Compute clamped fixed viewport position for portaled dropdown menus
+  const computeDropdownPos = useCallback((anchor: HTMLElement | null, menuWidth: number, alignRight: boolean) => {
+    if (!anchor) return { top: 0, left: 0, width: menuWidth };
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const estimatedHeight = 220;
+    const clampedWidth = Math.min(menuWidth, vw - 16);
+    let left = alignRight ? rect.right - clampedWidth : rect.left;
+    left = Math.max(8, Math.min(left, vw - clampedWidth - 8));
+    let top = rect.bottom + 6;
+    if (top + estimatedHeight > vh - 8 && rect.top > estimatedHeight + 16) {
+      top = rect.top - estimatedHeight - 6;
+    }
+    return { top, left, width: clampedWidth };
+  }, []);
+
+  useEffect(() => {
+    if (!isTuningMenuOpen) return;
+    const update = () => {
+      setTuningPopoverPos(computeDropdownPos(tuningButtonRef.current, 292, isFa));
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [isTuningMenuOpen, isFa, computeDropdownPos]);
+
+  useEffect(() => {
+    if (!openNavGroup) return;
+    const update = () => {
+      const btn = navButtonRefs.current[openNavGroup];
+      setNavPopoverPos(computeDropdownPos(btn, 208, isFa));
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [openNavGroup, isFa, computeDropdownPos]);
+
   // Close tuning and header dropdowns on outside click / Escape
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (tuningDropdownRef.current && !tuningDropdownRef.current.contains(target)) {
+      const inTuning =
+        (tuningDropdownRef.current && tuningDropdownRef.current.contains(target)) ||
+        (tuningPopoverRef.current && tuningPopoverRef.current.contains(target));
+      if (!inTuning) {
         setIsTuningMenuOpen(false);
       }
-      if (headerNavRef.current && !headerNavRef.current.contains(target)) {
+      const inNav =
+        (headerNavRef.current && headerNavRef.current.contains(target)) ||
+        (navPopoverRef.current && navPopoverRef.current.contains(target));
+      if (!inNav) {
         setOpenNavGroup(null);
       }
     };
@@ -571,7 +663,14 @@ export default function App() {
   }, [triggerLiveNoteOn, triggerLiveNoteOff]);
 
   // Ableton-style Computer Keyboard MIDI listener (layout-independent via KeyboardEvent.code)
+  // Fully disabled inside Studio ('midi') so every shortcut & Spacebar belong strictly to Studio.
   useEffect(() => {
+    if (activeTab === 'midi') {
+      setSustainOn(false);
+      audioEngine.setSustainPedal(false);
+      return;
+    }
+
     const isEditable = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
@@ -650,7 +749,7 @@ export default function App() {
       window.removeEventListener('blur', releaseAllKeyboardNotes);
       releaseAllKeyboardNotes();
     };
-  }, [abletonKeyboardEnabled, abletonBaseOctave, triggerLiveNoteOn, triggerLiveNoteOff]);
+  }, [activeTab, abletonKeyboardEnabled, abletonBaseOctave, triggerLiveNoteOn, triggerLiveNoteOff]);
 
   const stopPlayback = useCallback(() => {
     playbackTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -664,6 +763,24 @@ export default function App() {
   useEffect(() => {
     return () => stopPlayback();
   }, [stopPlayback]);
+
+  // Stop global player whenever entering Studio so Studio's own transport player takes full control
+  useEffect(() => {
+    if (activeTab === 'midi') {
+      stopPlayback();
+    }
+  }, [activeTab, stopPlayback]);
+
+  // When navigating to 'scales', smoothly scroll to the Scales section inside the unified Theory & Scales page
+  useEffect(() => {
+    if (activeTab === 'scales') {
+      const tmr = window.setTimeout(() => {
+        scalesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+      return () => window.clearTimeout(tmr);
+    }
+    return undefined;
+  }, [activeTab]);
 
   const scheduleCycle = useCallback(
     (
@@ -788,24 +905,29 @@ export default function App() {
     inversion: ChordInversion = 0,
     bassQuarterStep?: number
   ) => {
-    const newBar: ProgressionBar = {
-      id: `bar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      chordSymbol: formatChordSymbol(chordRoot, quality, tuning, bassQuarterStep),
-      rootQuarterStep: chordRoot,
-      quality,
-      bassQuarterStep,
-      beats: getDefaultBeatsForTimeSig(timeSignature),
-      inversion,
-      octaveShift: 0,
-      velocity: 92,
-      pattern: instrument === 'guitar' ? 'guitar-strum' : 'arp-up',
-      degreeLabel,
-    };
-    setBars((prev) => [...prev, newBar]);
-    setSelectedBarId(newBar.id);
+    const chordSymbol = formatChordSymbol(chordRoot, quality, tuning, bassQuarterStep);
+    const barId = `bar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setBars((prev) => {
+      const inheritedOctaveShift = prev.length > 0 ? prev[prev.length - 1].octaveShift : 0;
+      const newBar: ProgressionBar = {
+        id: barId,
+        chordSymbol,
+        rootQuarterStep: chordRoot,
+        quality,
+        bassQuarterStep,
+        beats: getDefaultBeatsForTimeSig(timeSignature),
+        inversion,
+        octaveShift: inheritedOctaveShift,
+        velocity: 92,
+        pattern: instrument === 'guitar' ? 'guitar-strum' : 'arp-up',
+        degreeLabel,
+      };
+      return [...prev, newBar];
+    });
+    setSelectedBarId(barId);
     setCustomMidiEvents(null);
     showToast(
-      isFa ? `آکورد ${newBar.chordSymbol} به پروگرشن اضافه شد` : `Added ${newBar.chordSymbol} to progression`
+      isFa ? `آکورد ${chordSymbol} به پروگرشن اضافه شد` : `Added ${chordSymbol} to progression`
     );
   };
 
@@ -821,31 +943,35 @@ export default function App() {
     if (chords.length === 0) return;
     const now = Date.now();
     const defaultBeats = getDefaultBeatsForTimeSig(timeSignature);
-    const addedBars: ProgressionBar[] = chords.map((ch, idx) => ({
-      id: `bar-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-      chordSymbol: formatChordSymbol(
-        ch.rootQuarterStep,
-        ch.quality,
-        tuning,
-        ch.bassQuarterStep
-      ),
-      rootQuarterStep: ch.rootQuarterStep,
-      quality: ch.quality,
-      bassQuarterStep: ch.bassQuarterStep,
-      beats: defaultBeats,
-      inversion: ch.inversion ?? 0,
-      octaveShift: 0,
-      velocity: 92,
-      pattern: instrument === 'guitar' ? 'guitar-strum' : 'arp-up',
-      degreeLabel: ch.degreeLabel,
-    }));
-    setBars((prev) => [...prev, ...addedBars]);
-    setSelectedBarId(addedBars[addedBars.length - 1]?.id ?? null);
+    const addedIds = chords.map((_, idx) => `bar-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`);
+    setBars((prev) => {
+      const inheritedOctaveShift = prev.length > 0 ? prev[prev.length - 1].octaveShift : 0;
+      const addedBars: ProgressionBar[] = chords.map((ch, idx) => ({
+        id: addedIds[idx],
+        chordSymbol: formatChordSymbol(
+          ch.rootQuarterStep,
+          ch.quality,
+          tuning,
+          ch.bassQuarterStep
+        ),
+        rootQuarterStep: ch.rootQuarterStep,
+        quality: ch.quality,
+        bassQuarterStep: ch.bassQuarterStep,
+        beats: defaultBeats,
+        inversion: ch.inversion ?? 0,
+        octaveShift: inheritedOctaveShift,
+        velocity: 92,
+        pattern: instrument === 'guitar' ? 'guitar-strum' : 'arp-up',
+        degreeLabel: ch.degreeLabel,
+      }));
+      return [...prev, ...addedBars];
+    });
+    setSelectedBarId(addedIds[addedIds.length - 1] ?? null);
     setCustomMidiEvents(null);
     showToast(
       isFa
-        ? `${addedBars.length} آکورد به پروگرشن اضافه شد`
-        : `Added ${addedBars.length} chord(s) to progression`
+        ? `${chords.length} آکورد به پروگرشن اضافه شد`
+        : `Added ${chords.length} chord(s) to progression`
     );
   };
 
@@ -855,12 +981,13 @@ export default function App() {
     inversion: ChordInversion = 0,
     bassQuarterStep?: number
   ) => {
+    const targetOctave = bars.length > 0 ? 4 + bars[bars.length - 1].octaveShift : 4;
     setChordSelection({
       rootQuarterStep: chordRoot,
       quality,
       inversion,
       bassQuarterStep,
-      octave: 4,
+      octave: targetOctave,
     });
   };
 
@@ -900,7 +1027,9 @@ export default function App() {
       bassQuarterStep: bar.bassQuarterStep,
       octave: 4 + bar.octaveShift,
     });
-    audioEngine.playChord(voiced, instrument, bar.velocity, 1.25);
+    if (autoPlayOnClick) {
+      audioEngine.playChord(voiced, instrument, bar.velocity, 1.25);
+    }
   };
 
   const handleLoadPreset = (preset: ProgressionPreset) => {
@@ -1125,7 +1254,12 @@ export default function App() {
   };
 
   return (
-    <PreviewInstrumentProvider instrument={instrument} bpm={bpm} timeSignature={timeSignature}>
+    <PreviewInstrumentProvider
+      instrument={instrument}
+      bpm={bpm}
+      timeSignature={timeSignature}
+      autoPlayOnClick={autoPlayOnClick}
+    >
     <div className="min-h-screen flex flex-col">
       {/* Top Bar: Luxury Blue-Pink Liquid Glass Header with Brand Icon, Nav Icons, Studio/Academy & Settings LAST */}
       <header className="chordi-header h-15 border-b px-4 md:px-5 flex items-center justify-between gap-3 sticky top-0 z-50 shadow-[0_10px_32px_rgba(0,0,0,0.16)] dark:shadow-[0_10px_32px_rgba(0,0,0,0.28)]">
@@ -1148,97 +1282,34 @@ export default function App() {
           className="flex items-center gap-1 md:gap-1.5 flex-wrap justify-end"
           aria-label={isFa ? 'ناوبری بخش‌های کاری' : 'Workspace Navigation'}
         >
-          {(
-            [
-              {
-                group: 'theory' as const,
-                label: t.navGroupTheory,
-                Icon: BookOpen,
-                items: [
-                  { id: 'theory' as const, label: t.navTheory, Icon: BookOpen },
-                  { id: 'scales' as const, label: t.navScales, Icon: SlidersHorizontal },
-                  { id: 'camelot' as const, label: t.navCamelot, Icon: Disc3 },
-                ],
-              },
-            ]
-          ).map(({ group, label, Icon, items }) => {
-            const isGroupActive = items.some((it) => it.id === activeTab);
-            const isOpen = openNavGroup === group;
-            return (
-              <div key={group} className="relative">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpenNavGroup((cur) => (cur === group ? null : group))}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
-                    isGroupActive || isOpen
-                      ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
-                      : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
-                  }`}
-                >
-                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isGroupActive ? 'text-[#EC4899]' : ''}`} />
-                  <span>{label}</span>
-                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-100 ${isOpen ? 'rotate-180' : ''}`} />
-                </button>
-                <AnimatePresence>
-                  {isOpen && (
-                    <motion.div
-                      role="menu"
-                      initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                      transition={{ duration: 0.08 }}
-                      className={`absolute ${isFa ? 'right-0' : 'left-0'} top-full mt-1.5 w-48 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/20 p-1.5 z-[70] shadow-2xl`}
-                    >
-                      {items.map(({ id, label: itemLabel, Icon: ItemIcon }) => {
-                        const active = activeTab === id;
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setActiveTab(id);
-                              setOpenNavGroup(null);
-                            }}
-                            className={`w-full text-start px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-sky-100 dark:bg-gradient-to-r dark:from-[#38BDF8]/22 dark:to-[#EC4899]/18 text-[#0369A1] dark:text-[#38BDF8]'
-                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
-                            }`}
-                          >
-                            <ItemIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#EC4899]' : ''}`} />
-                            <span>{itemLabel}</span>
-                          </button>
-                        );
-                      })}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            );
-          })}
-
-          {/* Direct Tab: 3D Chord Cube */}
+          {/* Direct Tab: Unified Theory & Scales */}
           <button
             type="button"
             onClick={() => {
-              setActiveTab('cube');
+              setActiveTab('theory');
               setOpenNavGroup(null);
             }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
-              activeTab === 'cube'
+              activeTab === 'theory' || activeTab === 'scales'
                 ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
                 : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
             }`}
           >
-            <Box className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'cube' ? 'text-[#EC4899]' : ''}`} />
-            <span>{t.navChordCube}</span>
+            <BookOpen className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'theory' || activeTab === 'scales' ? 'text-[#EC4899]' : ''}`} />
+            <span>{isFa ? 'تئوری و گام‌ها' : 'Theory & Scales'}</span>
           </button>
 
           {(
             [
+              {
+                group: 'harmony' as const,
+                label: isFa ? 'مکعب و چرخه' : 'Cube & Wheel',
+                Icon: Box,
+                items: [
+                  { id: 'cube' as const, label: t.navChordCube, Icon: Box },
+                  { id: 'camelot' as const, label: t.navCamelot, Icon: Disc3 },
+                ],
+              },
               {
                 group: 'compose' as const,
                 label: t.navGroupCompose,
@@ -1265,10 +1336,22 @@ export default function App() {
             return (
               <div key={group} className="relative">
                 <button
+                  ref={(el) => {
+                    navButtonRefs.current[group] = el;
+                  }}
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={isOpen}
-                  onClick={() => setOpenNavGroup((cur) => (cur === group ? null : group))}
+                  onClick={() => {
+                    setIsTuningMenuOpen(false);
+                    setOpenNavGroup((cur) => {
+                      const next = cur === group ? null : group;
+                      if (next) {
+                        setNavPopoverPos(computeDropdownPos(navButtonRefs.current[next], 208, isFa));
+                      }
+                      return next;
+                    });
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
                     isGroupActive || isOpen
                       ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
@@ -1279,41 +1362,63 @@ export default function App() {
                   <span>{label}</span>
                   <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-100 ${isOpen ? 'rotate-180' : ''}`} />
                 </button>
-                <AnimatePresence>
-                  {isOpen && (
-                    <motion.div
-                      role="menu"
-                      initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                      transition={{ duration: 0.08 }}
-                      className={`absolute ${isFa ? 'right-0' : 'left-0'} top-full mt-1.5 w-48 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/20 p-1.5 z-[70] shadow-2xl`}
-                    >
-                      {items.map(({ id, label: itemLabel, Icon: ItemIcon }) => {
-                        const active = activeTab === id;
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setActiveTab(id);
-                              setOpenNavGroup(null);
-                            }}
-                            className={`w-full text-start px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-sky-100 dark:bg-gradient-to-r dark:from-[#38BDF8]/22 dark:to-[#EC4899]/18 text-[#0369A1] dark:text-[#38BDF8]'
-                                : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
-                            }`}
-                          >
-                            <ItemIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#EC4899]' : ''}`} />
-                            <span>{itemLabel}</span>
-                          </button>
-                        );
-                      })}
-                    </motion.div>
+                {typeof document !== 'undefined' &&
+                  createPortal(
+                    <AnimatePresence>
+                      {isOpen && (
+                        <motion.div
+                          ref={navPopoverRef}
+                          role="menu"
+                          initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                          transition={{ duration: 0.08 }}
+                          dir={isFa ? 'rtl' : 'ltr'}
+                          style={{
+                            position: 'fixed',
+                            top: navPopoverPos.top,
+                            left: navPopoverPos.left,
+                            width: navPopoverPos.width,
+                            zIndex: 9999,
+                          }}
+                          className="rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-1.5 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.35)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)]"
+                        >
+                          {items.map(({ id, label: itemLabel, Icon: ItemIcon }) => {
+                            const active = activeTab === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setActiveTab(id);
+                                  setOpenNavGroup(null);
+                                }}
+                                className={`w-full text-start px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
+                                  active
+                                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-bold shadow-sm'
+                                    : 'text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-2 min-w-0">
+                                  <ItemIcon
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      active ? 'text-[#38BDF8] dark:text-[#DB2777]' : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  />
+                                  <span className="truncate">{itemLabel}</span>
+                                </span>
+                                {active && (
+                                  <Check className="w-3.5 h-3.5 shrink-0 text-[#38BDF8] dark:text-[#DB2777]" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>,
+                    document.body
                   )}
-                </AnimatePresence>
               </div>
             );
           })}
@@ -1361,11 +1466,21 @@ export default function App() {
             {t.tuningSystem}
           </span>
           <button
+            ref={tuningButtonRef}
             type="button"
             aria-haspopup="listbox"
             aria-expanded={isTuningMenuOpen}
             aria-label={t.tuningSystem}
-            onClick={() => setIsTuningMenuOpen((open) => !open)}
+            onClick={() => {
+              setOpenNavGroup(null);
+              setIsTuningMenuOpen((open) => {
+                const next = !open;
+                if (next) {
+                  setTuningPopoverPos(computeDropdownPos(tuningButtonRef.current, 292, isFa));
+                }
+                return next;
+              });
+            }}
             className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 hover:border-[#0284C7] dark:hover:border-[#38BDF8] shadow-sm text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap transition-colors duration-100"
           >
             <span className="text-[#0284C7] dark:text-[#38BDF8] font-bold">
@@ -1378,64 +1493,82 @@ export default function App() {
             />
           </button>
 
-          <AnimatePresence>
-            {isTuningMenuOpen && (
-              <motion.div
-                role="listbox"
-                initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                transition={{ duration: 0.08 }}
-                className="absolute left-0 top-full mt-1.5 w-72 rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-1.5 z-[60] shadow-2xl"
-                dir={isFa ? 'rtl' : 'ltr'}
-              >
-                {TUNING_IDS.map((id) => {
-                  const opt = TUNING_OPTIONS_I18N[lang][id];
-                  const selected = tuning === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      onClick={() => {
-                        setTuning(id);
-                        setBars((prev) =>
-                          prev.map((b) => ({
-                            ...b,
-                            chordSymbol: formatChordSymbol(
-                              b.rootQuarterStep,
-                              b.quality,
-                              id,
-                              b.bassQuarterStep
-                            ),
-                          }))
-                        );
-                        setIsTuningMenuOpen(false);
-                      }}
-                      className={`w-full text-start px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-colors duration-75 ${
-                        selected
-                          ? 'bg-sky-100/90 dark:bg-gradient-to-r dark:from-[#38BDF8]/22 dark:to-[#EC4899]/18 text-[#0284C7] dark:text-[#38BDF8] font-semibold'
-                          : 'text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold truncate">
-                          {opt.label}
-                        </div>
-                        <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                          {opt.detail}
-                        </div>
-                      </div>
-                      {selected && (
-                        <Check className="w-4 h-4 text-[#DB2777] dark:text-[#EC4899] shrink-0" />
-                      )}
-                    </button>
-                  );
-                })}
-              </motion.div>
+          {typeof document !== 'undefined' &&
+            createPortal(
+              <AnimatePresence>
+                {isTuningMenuOpen && (
+                  <motion.div
+                    ref={tuningPopoverRef}
+                    role="listbox"
+                    initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                    transition={{ duration: 0.08 }}
+                    style={{
+                      position: 'fixed',
+                      top: tuningPopoverPos.top,
+                      left: tuningPopoverPos.left,
+                      width: tuningPopoverPos.width,
+                      zIndex: 9999,
+                    }}
+                    className="rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-1.5 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.35)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)]"
+                    dir={isFa ? 'rtl' : 'ltr'}
+                  >
+                    {TUNING_IDS.map((id) => {
+                      const opt = TUNING_OPTIONS_I18N[lang][id];
+                      const selected = tuning === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={() => {
+                            setTuning(id);
+                            setBars((prev) =>
+                              prev.map((b) => ({
+                                ...b,
+                                chordSymbol: formatChordSymbol(
+                                  b.rootQuarterStep,
+                                  b.quality,
+                                  id,
+                                  b.bassQuarterStep
+                                ),
+                              }))
+                            );
+                            setIsTuningMenuOpen(false);
+                          }}
+                          className={`w-full text-start px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-colors duration-75 ${
+                            selected
+                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-bold shadow-sm'
+                              : 'text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">
+                              {opt.label}
+                            </div>
+                            <div
+                              className={`text-[11px] font-medium truncate mt-0.5 ${
+                                selected
+                                  ? 'text-white/85 dark:text-slate-700'
+                                  : 'text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              {opt.detail}
+                            </div>
+                          </div>
+                          {selected && (
+                            <Check className="w-4 h-4 text-[#38BDF8] dark:text-[#DB2777] shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </motion.div>
+                )}
+              </AnimatePresence>,
+              document.body
             )}
-          </AnimatePresence>
         </div>
 
         {/* Center Instrument Toggle (Switches audio AND all chord previews between Piano Keyboard & Guitar Fretboard) */}
@@ -1508,7 +1641,8 @@ export default function App() {
         </div>
       </div>
 
-      {/* Non-Overlapping Sticky Player Strip: sits strictly BELOW the header with ZERO layout jump on play */}
+      {/* Non-Overlapping Sticky Player Strip: hidden inside Studio so Studio's own player has exclusive control */}
+      {activeTab !== 'midi' && (
       <div className="sticky top-[60px] z-30 pointer-events-none px-4 pt-2 pb-1 h-[54px] flex items-center justify-center">
         <div
           className={`pointer-events-auto flex items-center gap-2 text-xs max-w-[96vw] overflow-x-auto transition-shadow duration-150 ${
@@ -1626,6 +1760,7 @@ export default function App() {
           )}
         </div>
       </div>
+      )}
 
       {statusMessage && (
         <div className="bg-[#38BDF8]/16 border-b border-[#38BDF8]/45 backdrop-blur-md px-6 py-2 text-xs text-[#38BDF8] font-medium">
@@ -1657,7 +1792,9 @@ export default function App() {
             chordSelection.bassQuarterStep
           );
           setChordSelection((prev) => ({ ...prev, quality: q }));
-          audioEngine.playChord(voiced, instrument, 96, 1.3);
+          if (autoPlayOnClick) {
+            audioEngine.playChord(voiced, instrument, 96, 1.3);
+          }
         }}
         onSelectMood={(m) => {
           setSelectedMood(m);
@@ -1705,50 +1842,98 @@ export default function App() {
         theme={theme}
         onChangeTheme={setTheme}
         instrument={instrument}
+        autoPlayOnClick={autoPlayOnClick}
+        onChangeAutoPlayOnClick={setAutoPlayOnClick}
       />
 
       {/* Main Studio Workspace & Interactive Instrument Stage */}
       <main className="relative z-10 flex-1 max-w-[1560px] w-full mx-auto px-5 py-6 flex flex-col gap-6">
-        {activeTab === 'theory' && (
-          <TheoryExplorer
-            scaleId={scaleId}
-            rootQuarterStep={rootQuarterStep}
-            tuning={tuning}
-            instrument={instrument}
-            activeChord={activeChord}
-            onOpenTreeDrawer={() => setShowTreeDrawer(true)}
-            onOpenScalesTab={() => setActiveTab('scales')}
-            onSelectRoot={(q) => {
-              setRootQuarterStep(q);
-              setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
-            }}
-            onSelectCustomChord={(r, q, inv = 0, bass) =>
-              setChordSelection((prev) => ({
-                ...prev,
-                rootQuarterStep: r,
-                quality: q,
-                inversion: inv,
-                bassQuarterStep: bass,
-              }))
-            }
-            onAddChordToProgression={handleAddChordToProgression}
-          />
-        )}
+        {(activeTab === 'theory' || activeTab === 'scales') && (
+          <div className="flex flex-col gap-6">
+            {/* Clean unified quick-jump bar between Theory and Scales */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl liquid-glass-subtle">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {isFa ? 'صفحه یکپارچه تئوری، آکوردها و گام‌ها' : 'Unified Theory, Chords & Scales'}
+              </span>
+              <div className="flex items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('theory');
+                    theorySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold transition-all ${
+                    activeTab === 'theory'
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
+                      : 'bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-white/14'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  {t.navTheory}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('scales');
+                    scalesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold transition-all ${
+                    activeTab === 'scales'
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
+                      : 'bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-white/14'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  {t.navScales}
+                </button>
+              </div>
+            </div>
 
-        {activeTab === 'scales' && (
-          <ScaleExplorer
-            scaleId={scaleId}
-            rootQuarterStep={rootQuarterStep}
-            tuning={tuning}
-            instrument={instrument}
-            onOpenTreeDrawer={() => setShowTreeDrawer(true)}
-            onSelectScale={(id) => handleSelectScale(id, false)}
-            onSelectRoot={(q) => {
-              setRootQuarterStep(q);
-              setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
-            }}
-            onClearScale={() => setScaleId(null)}
-          />
+            <div ref={theorySectionRef} id="theory-explorer-section" className="scroll-mt-32">
+              <TheoryExplorer
+                scaleId={scaleId}
+                rootQuarterStep={rootQuarterStep}
+                tuning={tuning}
+                instrument={instrument}
+                activeChord={activeChord}
+                onOpenTreeDrawer={() => setShowTreeDrawer(true)}
+                onOpenScalesTab={() => {
+                  setActiveTab('scales');
+                  scalesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                onSelectRoot={(q) => {
+                  setRootQuarterStep(q);
+                  setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
+                }}
+                onSelectCustomChord={(r, q, inv = 0, bass) =>
+                  setChordSelection((prev) => ({
+                    ...prev,
+                    rootQuarterStep: r,
+                    quality: q,
+                    inversion: inv,
+                    bassQuarterStep: bass,
+                  }))
+                }
+                onAddChordToProgression={handleAddChordToProgression}
+              />
+            </div>
+
+            <div ref={scalesSectionRef} id="scales-explorer-section" className="scroll-mt-32">
+              <ScaleExplorer
+                scaleId={scaleId}
+                rootQuarterStep={rootQuarterStep}
+                tuning={tuning}
+                instrument={instrument}
+                onOpenTreeDrawer={() => setShowTreeDrawer(true)}
+                onSelectScale={(id) => handleSelectScale(id, false)}
+                onSelectRoot={(q) => {
+                  setRootQuarterStep(q);
+                  setChordSelection((prev) => ({ ...prev, rootQuarterStep: q }));
+                }}
+                onClearScale={() => setScaleId(null)}
+              />
+            </div>
+          </div>
         )}
 
         {activeTab === 'cube' && (
@@ -1910,7 +2095,9 @@ export default function App() {
                 bar.inversion,
                 bar.bassQuarterStep
               );
-              audioEngine.playChord(voiced, instrument, bar.velocity, 1.3);
+              if (autoPlayOnClick) {
+                audioEngine.playChord(voiced, instrument, bar.velocity, 1.3);
+              }
               setChordSelection({
                 rootQuarterStep: bar.rootQuarterStep,
                 quality: bar.quality,
@@ -2307,6 +2494,7 @@ export default function App() {
                 onPlayLiveKey={handlePlayPianoStageKey}
               />
 
+              {activeTab !== 'midi' && (
               <MiniProgressionBar
                 bars={bars}
                 activeBarIndex={activeBarIndex}
@@ -2315,6 +2503,17 @@ export default function App() {
                 tuning={tuning}
                 activeChordLabel={activeChord.label}
                 onSelectBar={(bar) => handleSelectMiniBar(bar)}
+                onPlayBar={(bar) => {
+                  const voiced = buildChordVoicing(
+                    bar.rootQuarterStep,
+                    bar.quality,
+                    tuning,
+                    4 + bar.octaveShift,
+                    bar.inversion,
+                    bar.bassQuarterStep
+                  );
+                  audioEngine.playChord(voiced, instrument, bar.velocity, 1.25);
+                }}
                 onReorderBars={handleReorderBars}
                 onAddActiveChord={() =>
                   handleAddChordToProgression(
@@ -2332,6 +2531,7 @@ export default function App() {
                 }}
                 onTogglePlay={togglePlayback}
               />
+              )}
             </>
           )}
 

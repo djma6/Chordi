@@ -13,6 +13,7 @@ import { audioEngine } from '../audio/audioEngine.ts';
 import { buildChordVoicing } from '../theory/chords.ts';
 import type { InstrumentType, TuningSystem } from '../theory/types.ts';
 import { useLanguage } from '../i18n/translations.tsx';
+import { useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 
 interface TutorialPageProps {
   instrument: InstrumentType;
@@ -130,6 +131,7 @@ export const TutorialPage: React.FC<TutorialPageProps> = ({ instrument, tuning }
     () => Math.round((completed.length / CATEGORIES.length) * 100),
     [completed.length]
   );
+  const autoPlayOnClick = useAutoPlayOnClick();
 
   const playSingleNote = (midi: number, centOffset = 0) => {
     setLastPlayedNote(midi);
@@ -352,6 +354,7 @@ export const TutorialPage: React.FC<TutorialPageProps> = ({ instrument, tuning }
                       >
                         <span className="font-mono text-xs font-bold text-[#38BDF8]">{n.e}</span>
                         <span className="text-[10px] text-slate-400">{n.f}</span>
+                        {!autoPlayOnClick && <Volume2 className="w-3 h-3 text-[#38BDF8] mt-0.5" />}
                       </button>
                     ))}
                   </div>
@@ -657,19 +660,22 @@ export const TutorialPage: React.FC<TutorialPageProps> = ({ instrument, tuning }
                       key={inv}
                       type="button"
                       onClick={() => playChordDemo(0, 'maj', inv)}
-                      className="glass-btn px-3 py-1.5 rounded-xl text-xs font-medium text-[#38BDF8]"
+                      className="glass-btn px-3 py-1.5 rounded-xl text-xs font-medium text-[#38BDF8] inline-flex items-center gap-1.5"
                     >
-                      {inv === 0
-                        ? isFa
-                          ? 'پایه (C)'
-                          : 'Root'
-                        : inv === 1
-                        ? isFa
-                          ? 'معکوس ۱ (C/E)'
-                          : '1st Inv (C/E)'
-                        : isFa
-                        ? 'معکوس ۲ (C/G)'
-                        : '2nd Inv (C/G)'}
+                      {!autoPlayOnClick && <Volume2 className="w-3.5 h-3.5" />}
+                      <span>
+                        {inv === 0
+                          ? isFa
+                            ? 'پایه (C)'
+                            : 'Root'
+                          : inv === 1
+                          ? isFa
+                            ? 'معکوس ۱ (C/E)'
+                            : '1st Inv (C/E)'
+                          : isFa
+                          ? 'معکوس ۲ (C/G)'
+                          : '2nd Inv (C/G)'}
+                      </span>
                     </button>
                   ))}
                 </div>

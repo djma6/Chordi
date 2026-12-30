@@ -46,6 +46,12 @@ import {
   getSongsForPracticeLevel,
   TRENDING_UPDATE_PACK,
 } from '../src/data/famousSongsDb.ts';
+import { detectMixPoints } from '../src/audio/audioAnalyzer.ts';
+import {
+  buildOfflineMixOrder,
+  scoreTrackTransition,
+  type AnalyzedLibraryTrack,
+} from '../src/audio/analysisLibraryStore.ts';
 
 test('Default launch key and starter progression use C Major cleanly', () => {
   const defaultPreset = STARTER_PROGRESSIONS[0];
@@ -318,5 +324,71 @@ test('16 progression playback patterns and offline energy & 10-point scoring ana
   assert.equal(analysis.subScores.length, 5);
   assert.ok(analysis.avgEnergy >= 10 && analysis.avgEnergy <= 99);
 });
+
+test('DJ mix point detection and offline harmonic mix-order optimizer', () => {
+  const sr = 1000;
+  const dur = 120;
+  const samples = new Float32Array(sr * dur);
+  for (let sec = 0; sec < dur; sec++) {
+    let amp = 0.05;
+    if (sec >= 12 && sec < 30) amp = 0.45;
+    else if (sec >= 30 && sec < 60) amp = 0.92;
+    else if (sec >= 60 && sec < 78) amp = 0.2;
+    else if (sec >= 78 && sec < 104) amp = 0.78;
+    else if (sec >= 104) amp = 0.15;
+    for (let i = 0; i < sr; i++) {
+      samples[sec * sr + i] = Math.sin((2 * Math.PI * 100 * i) / sr) * amp;
+    }
+  }
+  const mp = detectMixPoints(samples, sr, dur, 124);
+  assert.ok(mp.mixInSec < mp.dropSec, `Expected mixIn (${mp.mixInSec}) < drop (${mp.dropSec})`);
+  assert.ok(mp.dropSec < mp.breakdownSec, `Expected drop (${mp.dropSec}) < breakdown (${mp.breakdownSec})`);
+  assert.ok(mp.breakdownSec < mp.mixOutSec, `Expected breakdown (${mp.breakdownSec}) < mixOut (${mp.mixOutSec})`);
+  assert.ok(mp.mixOutSec < dur);
+
+  const makeTrack = (
+    id: string,
+    bpm: number,
+    camelotCode: string,
+    energyLevel: number,
+    detectedChords: string[]
+  ): AnalyzedLibraryTrack => ({
+    id,
+    fileName: `${id}.mp3`,
+    fileSizeBytes: 1000,
+    durationSec: 180,
+    bpm,
+    exactBpm: bpm,
+    bpmConfidencePct: 90,
+    keyNameEn: 'A Minor',
+    keyNameFa: 'لا مینور',
+    shortKey: 'Am',
+    camelotCode,
+    openKeyCode: '1m',
+    energyScore: energyLevel * 10,
+    energyLevel,
+    loudnessDbFs: -12,
+    brightnessHz: 1800,
+    waveformPeaks: [0.2, 0.8, 0.5],
+    detectedChords,
+    mixPoints: mp,
+    playlistId: null,
+    addedAt: 1,
+    source: 'offline',
+  });
+
+  const t1 = makeTrack('t1', 122, '8A', 4, ['Am', 'F', 'C', 'G']);
+  const t2 = makeTrack('t2', 123, '9A', 6, ['Em', 'C', 'G']);
+  const t3 = makeTrack('t3', 125, '10A', 8, ['Bm', 'G', 'D']);
+  const harmonicScore = scoreTrackTransition(t1, t2).score;
+  const clashScore = scoreTrackTransition(t1, makeTrack('clash', 148, '2B', 9, ['F#', 'C#'])).score;
+  assert.ok(harmonicScore > clashScore, `Expected harmonic (${harmonicScore}) > clash (${clashScore})`);
+
+  const plan = buildOfflineMixOrder([t3, t1, t2]);
+  assert.equal(plan.orderedTrackIds.length, 3);
+  assert.equal(plan.transitions.length, 2);
+  assert.equal(plan.source, 'offline');
+});
+
 
 

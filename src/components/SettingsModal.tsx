@@ -58,6 +58,8 @@ interface SettingsModalProps {
   theme: 'dark' | 'light';
   onChangeTheme: (theme: 'dark' | 'light') => void;
   instrument: InstrumentType;
+  autoPlayOnClick: boolean;
+  onChangeAutoPlayOnClick: (enabled: boolean) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -81,6 +83,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   theme,
   onChangeTheme,
   instrument,
+  autoPlayOnClick,
+  onChangeAutoPlayOnClick,
 }) => {
   const { lang, setLang } = useLanguage();
   const isFa = lang === 'fa';
@@ -306,6 +310,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </div>
                 </div>
+                {/* Auto-play on click toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-white/10">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Volume2 className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8] shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {isFa ? 'پخش خودکار نت‌ها و آکوردها هنگام کلیک' : 'Auto-play notes & chords on click'}
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                        {isFa
+                          ? 'اگر خاموش باشد، کلیک فقط انتخاب می‌کند و کنار هر نت یا آکورد دکمه پخش (آیکون اسپیکر) نمایش داده می‌شود.'
+                          : 'When off, clicking only selects and a speaker icon button appears beside each note and chord for manual playback.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoPlayOnClick}
+                    onClick={() => onChangeAutoPlayOnClick(!autoPlayOnClick)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                      autoPlayOnClick
+                        ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] border-transparent'
+                        : 'bg-slate-300 dark:bg-white/15 border-slate-400/50 dark:border-white/20'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                        autoPlayOnClick
+                          ? isFa
+                            ? '-translate-x-6'
+                            : 'translate-x-6'
+                          : isFa
+                          ? '-translate-x-1'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed pt-1 border-t border-slate-200 dark:border-white/10">
                   {isFa
                     ? 'تمام کتابخانه آکوردها، تحلیل انرژی و امتیازدهی توالی، آموزش تصویری و پیشنهاد آکوردها به‌صورت صددرصد آفلاین روی دستگاه اجرا می‌شوند و نیازی به اینترنت ندارند.'

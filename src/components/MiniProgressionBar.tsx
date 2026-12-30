@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { GripVertical, Play, Plus, Square, X } from 'lucide-react';
+import { GripVertical, Play, Plus, Square, Volume2, X } from 'lucide-react';
 import { formatChordSymbol } from '../theory/chords.ts';
 import type { ProgressionBar, TuningSystem } from '../theory/types.ts';
+import { useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 
 interface MiniProgressionBarProps {
@@ -12,6 +13,7 @@ interface MiniProgressionBarProps {
   tuning: TuningSystem;
   activeChordLabel: string;
   onSelectBar: (bar: ProgressionBar, index: number) => void;
+  onPlayBar?: (bar: ProgressionBar) => void;
   onReorderBars: (fromIndex: number, toIndex: number) => void;
   onAddActiveChord: () => void;
   onRemoveBar: (id: string) => void;
@@ -26,12 +28,14 @@ export const MiniProgressionBar: React.FC<MiniProgressionBarProps> = ({
   tuning,
   activeChordLabel,
   onSelectBar,
+  onPlayBar,
   onReorderBars,
   onAddActiveChord,
   onRemoveBar,
   onTogglePlay,
 }) => {
   const { lang, t } = useLanguage();
+  const autoPlayOnClick = useAutoPlayOnClick();
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
 
@@ -132,6 +136,24 @@ export const MiniProgressionBar: React.FC<MiniProgressionBarProps> = ({
                 >
                   {label}
                 </button>
+                {!autoPlayOnClick && onPlayBar && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPlayBar(bar);
+                    }}
+                    title={lang === 'fa' ? `پخش ${label}` : `Play ${label}`}
+                    aria-label={lang === 'fa' ? `پخش ${label}` : `Play ${label}`}
+                    className={`p-0.5 rounded transition-colors ${
+                      isActivePlay
+                        ? 'hover:bg-black/20 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-[#0EA5E9] hover:text-white'
+                    }`}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {

@@ -12,6 +12,7 @@ import { getScaleById } from '../theory/scales.ts';
 import type { InstrumentType, TuningSystem } from '../theory/types.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
 import { useLanguage } from '../i18n/translations.tsx';
+import { useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 
 interface CamelotWheelProps {
   scaleId: string | null;
@@ -111,8 +112,9 @@ export const CamelotWheel: React.FC<CamelotWheelProps> = ({
   );
   const activeScale = useMemo(() => (scaleId ? getScaleById(scaleId) : null), [scaleId]);
 
-  const handleSelectSector = (sector: CamelotSector) => {
-    setSelectedSector(sector);
+  const autoPlayOnClick = useAutoPlayOnClick();
+
+  const playSectorChordNow = (sector: CamelotSector) => {
     const voicing = buildChordVoicing(
       sector.rootPitchClass12 * 2,
       sector.mode === 'B' ? 'maj' : 'min',
@@ -121,6 +123,13 @@ export const CamelotWheel: React.FC<CamelotWheelProps> = ({
       0
     );
     audioEngine.playChord(voicing, instrument, 90, 1.1);
+  };
+
+  const handleSelectSector = (sector: CamelotSector) => {
+    setSelectedSector(sector);
+    if (autoPlayOnClick) {
+      playSectorChordNow(sector);
+    }
   };
 
   const cx = 220;
@@ -381,16 +390,28 @@ export const CamelotWheel: React.FC<CamelotWheelProps> = ({
                 {t.bridgeSub}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onJumpToPitchClass(activeSector.rootPitchClass12, activeSector.mode === 'B')
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0EA5E9] hover:brightness-110 text-white text-xs font-semibold transition-all neon-glow-subtle whitespace-nowrap shrink-0"
-            >
-              {t.syncBtn} {activeSector.shortKey}
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!autoPlayOnClick && (
+                <button
+                  type="button"
+                  onClick={() => playSectorChordNow(activeSector)}
+                  title={lang === 'fa' ? `پخش آکورد ${activeSector.shortKey}` : `Play ${activeSector.shortKey}`}
+                  className="p-1.5 rounded-lg bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/12 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <Volume2 className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onJumpToPitchClass(activeSector.rootPitchClass12, activeSector.mode === 'B')
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0EA5E9] hover:brightness-110 text-white text-xs font-semibold transition-all neon-glow-subtle whitespace-nowrap"
+              >
+                {t.syncBtn} {activeSector.shortKey}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">

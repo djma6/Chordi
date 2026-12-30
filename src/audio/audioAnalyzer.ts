@@ -33,6 +33,15 @@ export interface DetectedAudioChord {
   symbol: string;
 }
 
+export interface MixPoints {
+  mixInSec: number;
+  dropSec: number;
+  breakdownSec: number;
+  mixOutSec: number;
+  introBars: number;
+  outroBars: number;
+}
+
 export interface AudioAnalysisResult {
   fileName: string;
   fileSizeBytes: number;
@@ -51,6 +60,7 @@ export interface AudioAnalysisResult {
   brightnessHz: number;
   waveformPeaks: number[]; // 120 normalized peaks
   detectedChords: DetectedAudioChord[];
+  mixPoints: MixPoints;
   descriptionEn: string;
   descriptionFa: string;
   source: 'offline' | 'online';
@@ -415,6 +425,152 @@ export function detectChordTimelineFromSamples(
   return chords.slice(0, 12);
 }
 
+/**
+ * Estimates optimal DJ cue & transition points (Mix-In, Drop/Peak, Breakdown, Mix-Out)
+ * from the track's short-window RMS energy envelope.
+ */
+export function detectMixPoints(
+  samples: Float32Array,
+  sampleRate: number,
+  durationSec: number,
+  bpm: number
+): MixPoints {
+  const safeDur = Math.max(1, durationSec);
+  const safeBpm = Math.max(60, Math.min(200, bpm || 120));
+  const barSec = (60 / safeBpm) * 4;
+
+  // Fallback for very short clips
+  if (safeDur < 12 || samples.length < sampleRate * 4) {
+    const mixInSec = Math.round(safeDur * 0.1 * 10) / 10;
+    const dropSec = Math.round(safeDur * 0.35 * 10) / 10;
+    const breakdownSec = Math.round(safeDur * 0.6 * 10) / 10;
+    const mixOutSec = Math.round(safeDur * 0.85 * 10) / 10;
+    return {
+      mixInSec,
+      dropSec,
+      breakdownSec,
+      mixOutSec,
+      introBars: Math.max(1, Math.round(mixInSec / barSec)),
+      outroBars: Math.max(1, Math.round((safeDur - mixOutSec) / barSec)),
+    };
+  }
+
+  // 1-second RMS energy envelope
+  const winSec = 1;
+  const winLen = Math.max(1, Math.floor(sampleRate * winSec));
+  const numBins = Math.max(8, Math.floor(samples.length / winLen));
+  const rmsEnv = new Float32Array(numBins);
+  let maxRms = 1e-6;
+  for (let b = 0; b < numBins; b++) {
+    const start = b * winLen;
+    const end = Math.min(samples.length, start + winLen);
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      sumSq += samples[i] * samples[i];
+    }
+    const r = Math.sqrt(sumSq / Math.max(1, end - start));
+    rmsEnv[b] = r;
+    if (r > maxRms) maxRms = r;
+  }
+
+  // Lightly smooth the envelope (3-second moving average)
+  const smooth = new Float32Array(numBins);
+  for (let b = 0; b < numBins; b++) {
+    let acc = 0;
+    let cnt = 0;
+    for (let k = Math.max(0, b - 1); k <= Math.min(numBins - 1, b + 1); k++) {
+      acc += rmsEnv[k] / maxRms;
+      cnt++;
+    }
+    smooth[b] = acc / Math.max(1, cnt);
+  }
+
+  // Mix-In: skip initial silence, find first sustained entry >= 35% of peak energy
+  let mixInIdx = 0;
+  for (let b = 0; b < Math.min(numBins, Math.floor(numBins * 0.45)); b++) {
+    if (smooth[b] >= 0.12) {
+      mixInIdx = b;
+      break;
+    }
+  }
+  // Prefer the first phrase start with clear beat/energy (up to 25% of track)
+  const phraseSearchEnd = Math.min(numBins - 1, Math.floor(numBins * 0.25));
+  for (let b = mixInIdx; b <= phraseSearchEnd; b++) {
+    if (smooth[b] >= 0.36 && (b + 1 >= numBins || smooth[b + 1] >= 0.34)) {
+      mixInIdx = b;
+      break;
+    }
+  }
+
+  // Drop / Peak: highest sustained 8-second energy block between 18% and 78%
+  const dropStart = Math.max(mixInIdx + 1, Math.floor(numBins * 0.18));
+  const dropEnd = Math.min(numBins - 2, Math.floor(numBins * 0.78));
+  const dropBlock = Math.min(8, Math.max(2, Math.floor(numBins * 0.08)));
+  let bestDropScore = -1;
+  let dropIdx = Math.floor(numBins * 0.35);
+  for (let b = dropStart; b <= dropEnd - dropBlock; b++) {
+    let sum = 0;
+    for (let k = 0; k < dropBlock; k++) sum += smooth[b + k];
+    const avg = sum / dropBlock;
+    // Slight bonus for a steep rise right into this block (classic drop signature)
+    const pre = b > 2 ? (smooth[b - 1] + smooth[b - 2]) / 2 : smooth[b];
+    const score = avg + Math.max(0, avg - pre) * 0.65;
+    if (score > bestDropScore) {
+      bestDropScore = score;
+      dropIdx = b;
+    }
+  }
+
+  // Breakdown: lowest energy valley between 40% and 82% (ideally after drop)
+  const brkStart = Math.max(dropIdx + 2, Math.floor(numBins * 0.42));
+  const brkEnd = Math.min(numBins - 3, Math.floor(numBins * 0.82));
+  let breakdownIdx = Math.min(numBins - 3, Math.max(brkStart, Math.floor(numBins * 0.62)));
+  if (brkEnd > brkStart) {
+    let minVal = 999;
+    for (let b = brkStart; b <= brkEnd; b++) {
+      if (smooth[b] < minVal) {
+        minVal = smooth[b];
+        breakdownIdx = b;
+      }
+    }
+  }
+
+  // Mix-Out: last sustained energy plateau (>= 45% of peak) before outro fade
+  const outSearchStart = Math.max(dropIdx + 4, Math.floor(numBins * 0.65));
+  let mixOutIdx = Math.max(outSearchStart, Math.floor(numBins * 0.84));
+  for (let b = numBins - 2; b >= outSearchStart; b--) {
+    if (smooth[b] >= 0.46) {
+      // Cue slightly before the drop-off so DJ has an 8–16 bar blend window
+      mixOutIdx = Math.max(outSearchStart, b - Math.min(12, Math.round(barSec * 4)));
+      break;
+    }
+  }
+
+  // Snap gently to musical range and ensure strict monotonic ordering
+  const snapBar = (sec: number) => {
+    const snapped = Math.round(sec / barSec) * barSec;
+    return Math.round(Math.max(0, Math.min(safeDur - 0.5, snapped)) * 10) / 10;
+  };
+
+  let mixInSec = Math.round(Math.max(0, Math.min(safeDur * 0.35, snapBar(mixInIdx))) * 10) / 10;
+  let dropSec = Math.round(Math.max(mixInSec + 2, Math.min(safeDur * 0.78, dropIdx)) * 10) / 10;
+  let breakdownSec = Math.round(Math.max(dropSec + 2, Math.min(safeDur * 0.88, breakdownIdx)) * 10) / 10;
+  let mixOutSec = Math.round(Math.max(breakdownSec + 2, Math.min(safeDur - 1, snapBar(mixOutIdx))) * 10) / 10;
+
+  if (mixOutSec <= breakdownSec) mixOutSec = Math.min(safeDur - 0.5, breakdownSec + 2);
+  if (breakdownSec <= dropSec) breakdownSec = Math.min(mixOutSec - 1, dropSec + 2);
+  if (dropSec <= mixInSec) dropSec = Math.min(breakdownSec - 1, mixInSec + 2);
+
+  return {
+    mixInSec,
+    dropSec,
+    breakdownSec,
+    mixOutSec,
+    introBars: Math.max(1, Math.round(mixInSec / barSec)),
+    outroBars: Math.max(1, Math.round(Math.max(0, safeDur - mixOutSec) / barSec)),
+  };
+}
+
 export function buildAnalysisDescription(result: Omit<AudioAnalysisResult, 'descriptionEn' | 'descriptionFa'>): {
   descriptionEn: string;
   descriptionFa: string;
@@ -515,13 +671,15 @@ export async function analyzeAudioFileOffline(
 
   onProgress?.(92, 'chords');
   const detectedChords = detectChordTimelineFromSamples(mono, decoded.sampleRate, 16);
+  const durationSec = Math.round(decoded.duration * 10) / 10;
+  const mixPoints = detectMixPoints(mono, decoded.sampleRate, durationSec, tempo.bpm);
 
   onProgress?.(100, 'done');
 
   const partial: Omit<AudioAnalysisResult, 'descriptionEn' | 'descriptionFa'> = {
     fileName: file.name,
     fileSizeBytes: file.size,
-    durationSec: Math.round(decoded.duration * 10) / 10,
+    durationSec,
     sampleRate: decoded.sampleRate,
     channels: decoded.numberOfChannels,
     bpm: tempo.bpm,
@@ -536,6 +694,7 @@ export async function analyzeAudioFileOffline(
     brightnessHz,
     waveformPeaks: peaks,
     detectedChords,
+    mixPoints,
     source: 'offline',
   };
 

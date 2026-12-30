@@ -13,6 +13,7 @@ import {
   Search,
   Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { ALL_CHORD_DEFINITIONS, buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
@@ -20,7 +21,7 @@ import { SELECTABLE_ROOTS, getQuarterToneMeta } from '../theory/tuning.ts';
 import { getScaleById } from '../theory/scales.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
 import type { FamousSongProgression, SongGenre } from '../data/famousSongsDb.ts';
-import { CompactChordKeyboard } from './CompactChordKeyboard.tsx';
+import { CompactChordKeyboard, useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 import type {
   ChordInversion,
@@ -104,6 +105,7 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
 }) => {
   const { lang } = useLanguage();
   const isFa = lang === 'fa';
+  const autoPlayOnClick = useAutoPlayOnClick();
 
   const [subTab, setSubTab] = useState<'world' | 'mine'>('world');
   const [search, setSearch] = useState('');
@@ -221,7 +223,7 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
     resetFormToCurrent();
   };
 
-  const playChordInstant = (
+  const playChordAudioNow = (
     rootQuarterStep: number,
     quality: ChordQuality,
     inversion: ChordInversion = 0,
@@ -236,6 +238,17 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
       bassQuarterStep
     );
     audioEngine.playChord(voiced, currentInstrument, 94, 1.25);
+  };
+
+  const playChordInstant = (
+    rootQuarterStep: number,
+    quality: ChordQuality,
+    inversion: ChordInversion = 0,
+    bassQuarterStep?: number
+  ) => {
+    if (autoPlayOnClick) {
+      playChordAudioNow(rootQuarterStep, quality, inversion, bassQuarterStep);
+    }
     onAuditionChord(rootQuarterStep, quality, inversion, bassQuarterStep);
   };
 
@@ -403,17 +416,35 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
                   {isFa ? `${markedMap.size} آکورد نشان‌شده:` : `${markedMap.size} marked:`}
                 </span>
                 {Array.from(markedMap.values()).map((it) => (
-                  <button
+                  <div
                     key={it.key}
-                    type="button"
-                    onClick={() =>
-                      playChordInstant(it.rootQuarterStep, it.quality, 0, it.bassQuarterStep)
-                    }
                     dir="ltr"
-                    className="font-mono font-semibold text-white bg-black/45 border border-[#EC4899]/40 px-2 py-0.5 rounded-md"
+                    className="inline-flex items-center gap-0.5 bg-black/45 border border-[#EC4899]/40 rounded-md"
                   >
-                    {it.symbol}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playChordInstant(it.rootQuarterStep, it.quality, 0, it.bassQuarterStep)
+                      }
+                      className="font-mono font-semibold text-white px-2 py-0.5 hover:underline"
+                    >
+                      {it.symbol}
+                    </button>
+                    {!autoPlayOnClick && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          playChordAudioNow(it.rootQuarterStep, it.quality, 0, it.bassQuarterStep);
+                        }}
+                        className="pe-1.5 ps-0.5 py-0.5 text-slate-300 hover:text-[#38BDF8] transition-colors"
+                        title={isFa ? `پخش ${it.symbol}` : `Play ${it.symbol}`}
+                        aria-label={isFa ? `پخش ${it.symbol}` : `Play ${it.symbol}`}
+                      >
+                        <Volume2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
               <div className="flex items-center gap-2">
@@ -439,22 +470,40 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[60vh] overflow-y-auto pe-1">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 max-h-[65vh] overflow-y-auto pe-1">
             {filteredWorldSongs.map((s) => {
               const savedObj = worldToSavedProject(s);
               const isPlayingThis = playingSongId === savedObj.id;
+              const sections =
+                s.sections && s.sections.length > 0
+                  ? s.sections
+                  : [
+                      {
+                        labelFa: 'آکوردها',
+                        labelEn: 'Chords',
+                        startIdx: 0,
+                        endIdx: s.chords.length,
+                      },
+                    ];
               return (
                 <article
                   key={s.id}
-                  className="liquid-glass rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+                  className="liquid-glass rounded-2xl p-4 flex flex-col justify-between gap-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-100 truncate">{s.title}</h3>
-                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                        {s.artist} · {s.genre} ·{' '}
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span>{s.artist}</span>
+                        <span>·</span>
+                        <span>{s.genre}</span>
+                        <span>·</span>
                         <span className="font-mono text-slate-300" dir="ltr">
                           {s.keyLabel} · {s.bpm} BPM
+                        </span>
+                        <span>·</span>
+                        <span className="text-[#38BDF8]/90 font-medium">
+                          {isFa ? `${s.chords.length} آکورد` : `${s.chords.length} chords`}
                         </span>
                       </div>
                     </div>
@@ -493,47 +542,75 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Clickable Chord Chips — click = hear sound, bookmark icon = mark for progression */}
-                  <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
-                    {s.chords.map((tuple, idx) => {
-                      const [rPc, q, bPc] = tuple;
-                      const rQ = rPc * 2;
-                      const bQ = typeof bPc === 'number' ? bPc * 2 : undefined;
-                      const sym = formatChordSymbol(rQ, q, '12tet-approx', bQ);
-                      const markKey = `w-${s.id}-${idx}`;
-                      const isMarked = markedMap.has(markKey);
-
+                  {/* Full Multi-Section Chord Chips — click = hear sound, bookmark icon = mark for progression */}
+                  <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
+                    {sections.map((sec) => {
+                      const secChords = s.chords.slice(sec.startIdx, sec.endIdx);
+                      if (secChords.length === 0) return null;
                       return (
-                        <div
-                          key={markKey}
-                          className={`inline-flex items-center rounded-lg border text-[11px] font-mono transition-all ${
-                            isMarked
-                              ? 'bg-[#EC4899]/20 border-[#EC4899] text-white'
-                              : 'bg-black/45 border-white/12 text-[#38BDF8] hover:border-[#38BDF8]/60'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => playChordInstant(rQ, q, 0, bQ)}
-                            className="px-2 py-1 font-semibold hover:underline"
-                            title={isFa ? 'شنیدن آکورد' : 'Hear chord'}
-                          >
-                            {sym}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => toggleMarkChord(markKey, sym, rQ, q, bQ)}
-                            className={`pe-1.5 ps-0.5 py-1 ${
-                              isMarked ? 'text-[#EC4899]' : 'text-slate-500 hover:text-[#EC4899]'
-                            }`}
-                            title={isFa ? 'نشانه‌گذاری' : 'Mark'}
-                          >
-                            {isMarked ? (
-                              <Check className="w-3 h-3" />
-                            ) : (
-                              <Bookmark className="w-2.5 h-2.5" />
-                            )}
-                          </button>
+                        <div key={`${s.id}-${sec.startIdx}`} className="flex flex-col gap-1">
+                          <span className="text-[10px] font-semibold text-slate-400 tracking-wide">
+                            {isFa ? sec.labelFa : sec.labelEn}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
+                            {secChords.map((tuple, localIdx) => {
+                              const idx = sec.startIdx + localIdx;
+                              const [rPc, q, bPc] = tuple;
+                              const rQ = rPc * 2;
+                              const bQ = typeof bPc === 'number' ? bPc * 2 : undefined;
+                              const sym = formatChordSymbol(rQ, q, '12tet-approx', bQ);
+                              const markKey = `w-${s.id}-${idx}`;
+                              const isMarked = markedMap.has(markKey);
+
+                              return (
+                                <div
+                                  key={markKey}
+                                  className={`inline-flex items-center rounded-lg border text-[11px] font-mono transition-all ${
+                                    isMarked
+                                      ? 'bg-[#EC4899]/20 border-[#EC4899] text-white'
+                                      : 'bg-black/45 border-white/12 text-[#38BDF8] hover:border-[#38BDF8]/60'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => playChordInstant(rQ, q, 0, bQ)}
+                                    className="px-2 py-0.5 font-semibold hover:underline"
+                                    title={autoPlayOnClick ? (isFa ? 'شنیدن آکورد' : 'Hear chord') : (isFa ? 'انتخاب آکورد' : 'Select chord')}
+                                  >
+                                    {sym}
+                                  </button>
+                                  {!autoPlayOnClick && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        playChordAudioNow(rQ, q, 0, bQ);
+                                      }}
+                                      className="px-1 py-0.5 text-slate-300 hover:text-[#38BDF8] transition-colors"
+                                      title={isFa ? `پخش ${sym}` : `Play ${sym}`}
+                                      aria-label={isFa ? `پخش ${sym}` : `Play ${sym}`}
+                                    >
+                                      <Volume2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleMarkChord(markKey, sym, rQ, q, bQ)}
+                                    className={`pe-1.5 ps-0.5 py-0.5 ${
+                                      isMarked ? 'text-[#EC4899]' : 'text-slate-500 hover:text-[#EC4899]'
+                                    }`}
+                                    title={isFa ? 'نشانه‌گذاری' : 'Mark'}
+                                  >
+                                    {isMarked ? (
+                                      <Check className="w-3 h-3" />
+                                    ) : (
+                                      <Bookmark className="w-2.5 h-2.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       );
                     })}
@@ -691,6 +768,25 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
                         >
                           {b.chordSymbol}
                         </button>
+                        {!autoPlayOnClick && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              playChordAudioNow(
+                                b.rootQuarterStep,
+                                b.quality,
+                                b.inversion,
+                                b.bassQuarterStep
+                              );
+                            }}
+                            className="p-0.5 text-slate-300 hover:text-[#38BDF8] transition-colors"
+                            title={isFa ? `پخش ${b.chordSymbol}` : `Play ${b.chordSymbol}`}
+                            aria-label={isFa ? `پخش ${b.chordSymbol}` : `Play ${b.chordSymbol}`}
+                          >
+                            <Volume2 className="w-3 h-3" />
+                          </button>
+                        )}
                         <span className="text-[10px] text-slate-400">{b.beats}b</span>
                         <button
                           type="button"
@@ -932,26 +1028,54 @@ export const MyLibraryPanel: React.FC<MyLibraryPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
                         <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
                           {song.bars.map((b) => (
-                            <button
+                            <div
                               key={b.id}
-                              type="button"
-                              onClick={() =>
-                                playChordInstant(
-                                  b.rootQuarterStep,
-                                  b.quality,
-                                  b.inversion,
-                                  b.bassQuarterStep
-                                )
-                              }
-                              className="text-xs font-mono font-semibold text-[#38BDF8] px-2 py-0.5 rounded-md bg-black/45 border border-white/10 hover:border-[#38BDF8]/65 hover:underline"
+                              className="inline-flex items-center rounded-md bg-black/45 border border-white/10 hover:border-[#38BDF8]/65"
                             >
-                              {b.chordSymbol}
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  playChordInstant(
+                                    b.rootQuarterStep,
+                                    b.quality,
+                                    b.inversion,
+                                    b.bassQuarterStep
+                                  )
+                                }
+                                className="text-xs font-mono font-semibold text-[#38BDF8] px-2 py-0.5 hover:underline"
+                              >
+                                {b.chordSymbol}
+                              </button>
+                              {!autoPlayOnClick && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    playChordAudioNow(
+                                      b.rootQuarterStep,
+                                      b.quality,
+                                      b.inversion,
+                                      b.bassQuarterStep
+                                    );
+                                  }}
+                                  className="pe-1.5 ps-0.5 py-0.5 text-slate-300 hover:text-[#38BDF8] transition-colors"
+                                  title={isFa ? `پخش ${b.chordSymbol}` : `Play ${b.chordSymbol}`}
+                                  aria-label={isFa ? `پخش ${b.chordSymbol}` : `Play ${b.chordSymbol}`}
+                                >
+                                  <Volume2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
                           ))}
                         </div>
-                        {previewNotes.length > 0 && (
+                        {previewNotes.length > 0 && song.bars[0] && (
                           <div className="w-36 shrink-0">
-                            <CompactChordKeyboard notes={previewNotes} size="inline" />
+                            <CompactChordKeyboard
+                              notes={previewNotes}
+                              size="inline"
+                              chordLabel={song.bars[0].chordSymbol}
+                              onClick={() => audioEngine.playChord(previewNotes, currentInstrument, 94, 1.25)}
+                            />
                           </div>
                         )}
                       </div>

@@ -1,4 +1,7 @@
 import type { ChordQuality, PracticeLevel } from '../theory/types.ts';
+import { expandCoreLoopToFullChart, type SongSection } from './fullSongProgressions.ts';
+
+export type { SongSection };
 
 /**
  * Ultra-compact famous world songs chord progression database (200 iconic songs).
@@ -32,6 +35,7 @@ export interface FamousSongProgression {
   scaleId: string;
   rootPc: number;
   chords: CompactChordTuple[];
+  sections?: SongSection[];
 }
 
 export interface ChordDbState {
@@ -477,18 +481,22 @@ const SEED_ROWS: SeedRow[] = [
 ];
 
 export const CORE_FAMOUS_SONGS: FamousSongProgression[] = SEED_ROWS.map(
-  ([id, title, artist, genre, level, bpm, keyLabel, scaleId, rootPc, chords]) => ({
-    id,
-    title,
-    artist,
-    genre,
-    level,
-    bpm,
-    keyLabel,
-    scaleId,
-    rootPc,
-    chords,
-  })
+  ([id, title, artist, genre, level, bpm, keyLabel, scaleId, rootPc, coreChords]) => {
+    const full = expandCoreLoopToFullChart(id, genre, scaleId, rootPc, coreChords);
+    return {
+      id,
+      title,
+      artist,
+      genre,
+      level,
+      bpm,
+      keyLabel,
+      scaleId,
+      rootPc,
+      chords: full.chords,
+      sections: full.sections,
+    };
+  }
 );
 
 /**
@@ -496,7 +504,7 @@ export const CORE_FAMOUS_SONGS: FamousSongProgression[] = SEED_ROWS.map(
  */
 export const TRENDING_UPDATE_PACK: { version: string; songs: FamousSongProgression[] } = {
   version: '2026.12',
-  songs: [
+  songs: ([
     { id: 'die-with-smile', title: 'Die With A Smile', artist: 'Lady Gaga & Bruno Mars', genre: 'Pop', level: 'intermediate', bpm: 158, keyLabel: 'A', scaleId: 'major', rootPc: 9, chords: [[9, 'maj7'], [1, 'm7'], [6, 'm7'], [2, 'maj7']] },
     { id: 'birds-of-feather', title: 'BIRDS OF A FEATHER', artist: 'Billie Eilish', genre: 'Pop', level: 'beginner', bpm: 105, keyLabel: 'D', scaleId: 'major', rootPc: 2, chords: [[2, 'maj'], [11, 'min'], [4, 'min'], [9, 'maj']] },
     { id: 'lose-control', title: 'Lose Control', artist: 'Teddy Swims', genre: 'Soul', level: 'intermediate', bpm: 159, keyLabel: 'F#m', scaleId: 'harmonic-minor', rootPc: 6, chords: [[6, 'min'], [9, 'maj'], [1, '7'], [2, 'maj']] },
@@ -509,7 +517,10 @@ export const TRENDING_UPDATE_PACK: { version: string; songs: FamousSongProgressi
     { id: 'parastooha', title: 'Parastooha (پرستوها)', artist: 'Moein', genre: 'Persian', level: 'intermediate', bpm: 94, keyLabel: 'Dm', scaleId: 'harmonic-minor', rootPc: 2, chords: [[2, 'min'], [0, 'maj'], [10, 'maj'], [9, '7']] },
     { id: 'sar-o-tah-e-yek-karbas', title: 'Soltane Ghalbha (سلطان قلب‌ها)', artist: 'Aref', genre: 'Persian', level: 'beginner', bpm: 84, keyLabel: 'Em', scaleId: 'harmonic-minor', rootPc: 4, chords: [[4, 'min'], [9, 'min'], [11, '7'], [4, 'min']] },
     { id: 'he-is-gone', 'title': 'Morgenstimmung', artist: 'Edvard Grieg', genre: 'Classical', level: 'intermediate', bpm: 82, keyLabel: 'E', scaleId: 'major', rootPc: 4, chords: [[4, 'maj'], [1, 'min'], [9, 'maj'], [11, '7']] },
-  ],
+  ] as FamousSongProgression[]).map((s) => {
+    const full = expandCoreLoopToFullChart(s.id, s.genre, s.scaleId, s.rootPc, s.chords);
+    return { ...s, chords: full.chords, sections: full.sections };
+  }),
 };
 
 export const INITIAL_DB_STATE: ChordDbState = {
@@ -543,10 +554,22 @@ export function saveChordDbState(state: ChordDbState): void {
   }
 }
 
+const EXPANDED_TRENDING_BY_ID = new Map(TRENDING_UPDATE_PACK.songs.map((s) => [s.id, s]));
+
 export function getMergedSongDatabase(state: ChordDbState): FamousSongProgression[] {
   const byId = new Map<string, FamousSongProgression>();
   CORE_FAMOUS_SONGS.forEach((s) => byId.set(s.id, s));
-  state.customSongs.forEach((s) => byId.set(s.id, s));
+  state.customSongs.forEach((s) => {
+    const existing = byId.get(s.id) ?? EXPANDED_TRENDING_BY_ID.get(s.id);
+    if (existing && s.chords.length < existing.chords.length) {
+      byId.set(s.id, existing);
+    } else if (!s.sections || s.sections.length === 0) {
+      const full = expandCoreLoopToFullChart(s.id, s.genre, s.scaleId, s.rootPc, s.chords);
+      byId.set(s.id, { ...s, chords: full.chords, sections: full.sections });
+    } else {
+      byId.set(s.id, s);
+    }
+  });
   return Array.from(byId.values());
 }
 

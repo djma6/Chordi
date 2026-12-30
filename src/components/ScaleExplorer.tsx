@@ -596,9 +596,10 @@ export const ScaleExplorer: React.FC<ScaleExplorerProps> = ({
                     <button
                       type="button"
                       onClick={() => handlePlayKey(deg.midiNote4, deg.centOffsetFrom12Tet)}
-                      className="px-2.5 py-1 text-xs font-medium text-slate-200 bg-white/6 hover:bg-white/12 rounded-md transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-white/6 hover:bg-[#0EA5E9] hover:text-white rounded-md transition-colors"
                     >
-                      {t.play}
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>{t.play}</span>
                     </button>
                   </td>
                 </tr>

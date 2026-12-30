@@ -12,11 +12,17 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Volume2,
 } from 'lucide-react';
-import { ALL_CHORD_DEFINITIONS, buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
+import {
+  ALL_CHORD_DEFINITIONS,
+  alignVoicingToReferenceOctave,
+  buildChordVoicing,
+  formatChordSymbol,
+} from '../theory/chords.ts';
 import { SELECTABLE_ROOTS, getCompactNoteLabel } from '../theory/tuning.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
-import { CompactChordKeyboard } from './CompactChordKeyboard.tsx';
+import { CompactChordKeyboard, useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 import { ProgressionAnalyzerCard } from './ProgressionAnalyzerCard.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 import type {
@@ -136,6 +142,7 @@ export const ProgressionWorkspace: React.FC<ProgressionWorkspaceProps> = ({
   onApplyPatternToAll,
 }) => {
   const { lang, t, moodLabel, genreLabel, rhythmLabel } = useLanguage();
+  const autoPlayOnClick = useAutoPlayOnClick();
   const isFa = lang === 'fa';
   const voiceLeading = useMemo(() => analyzeVoiceLeading(bars, tuning), [bars, tuning]);
   const totalBeats = useMemo(() => bars.reduce((acc, b) => acc + b.beats, 0), [bars]);
@@ -267,14 +274,42 @@ export const ProgressionWorkspace: React.FC<ProgressionWorkspaceProps> = ({
     setMarkedMap(new Map());
   };
 
+  const lastBarOctave = bars.length > 0 ? 4 + bars[bars.length - 1].octaveShift : 4;
+  const lastBarRefMidis = useMemo(() => {
+    const last = bars[bars.length - 1];
+    if (!last) return [] as number[];
+    return buildChordVoicing(
+      last.rootQuarterStep,
+      last.quality,
+      tuning,
+      4 + last.octaveShift,
+      last.inversion,
+      last.bassQuarterStep
+    ).map((n) => n.midi);
+  }, [bars, tuning]);
+
+  const playChordAuditionNow = (
+    rootQuarterStep: number,
+    quality: ChordQuality,
+    inversion: ChordInversion = 0,
+    bassQuarterStep?: number
+  ) => {
+    const raw = buildChordVoicing(rootQuarterStep, quality, tuning, lastBarOctave, inversion, bassQuarterStep);
+    const voiced = lastBarRefMidis.length > 0
+      ? alignVoicingToReferenceOctave(raw, lastBarRefMidis, 24, 96)
+      : raw;
+    audioEngine.playChord(voiced, instrument, 96, 1.3);
+  };
+
   const handlePlayChordSound = (
     rootQuarterStep: number,
     quality: ChordQuality,
     inversion: ChordInversion = 0,
     bassQuarterStep?: number
   ) => {
-    const voiced = buildChordVoicing(rootQuarterStep, quality, tuning, 4, inversion, bassQuarterStep);
-    audioEngine.playChord(voiced, instrument, 96, 1.3);
+    if (autoPlayOnClick) {
+      playChordAuditionNow(rootQuarterStep, quality, inversion, bassQuarterStep);
+    }
     onAuditionChord(rootQuarterStep, quality, inversion, bassQuarterStep);
   };
 
@@ -645,14 +680,17 @@ export const ProgressionWorkspace: React.FC<ProgressionWorkspaceProps> = ({
                 symbol: c.symbol,
                 degreeLabel: c.degreeLabel,
               };
-              const voiced = buildChordVoicing(
+              const rawVoiced = buildChordVoicing(
                 c.rootQuarterStep,
                 c.quality,
                 tuning,
-                4,
+                lastBarOctave,
                 c.inversion,
                 c.bassQuarterStep
               );
+              const voiced = lastBarRefMidis.length > 0
+                ? alignVoicingToReferenceOctave(rawVoiced, lastBarRefMidis, 24, 96)
+                : rawVoiced;
 
               return (
                 <div
@@ -677,23 +715,43 @@ export const ProgressionWorkspace: React.FC<ProgressionWorkspaceProps> = ({
                         )
                       }
                       dir="ltr"
-                      className="text-xs font-mono font-bold text-[#38BDF8] hover:underline truncate"
-                      title={isFa ? c.reasonFa || 'کلیک برای شنیدن' : c.reasonEn || 'Click to hear chord'}
+                      className="text-xs font-key font-bold text-[#38BDF8] hover:underline truncate"
+                      title={isFa ? c.reasonFa || 'کلیک برای انتخاب' : c.reasonEn || 'Click to select chord'}
                     >
                       {c.symbol}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleMark(item)}
-                      className={`p-0.5 rounded-md transition-colors ${
-                        isMarked
-                          ? 'bg-[#EC4899]/25 text-[#EC4899]'
-                          : 'text-slate-400 hover:text-[#EC4899] hover:bg-white/10'
-                      }`}
-                      title={isFa ? 'نشانه‌گذاری' : 'Mark chord'}
-                    >
-                      {isMarked ? <Check className="w-3 h-3" /> : <Bookmark className="w-3 h-3" />}
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {!autoPlayOnClick && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            playChordAuditionNow(
+                              c.rootQuarterStep,
+                              c.quality,
+                              c.inversion,
+                              c.bassQuarterStep
+                            );
+                          }}
+                          className="p-0.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-[#0EA5E9] hover:text-white transition-colors"
+                          title={isFa ? `پخش ${c.symbol}` : `Play ${c.symbol}`}
+                        >
+                          <Volume2 className="w-3 h-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleMark(item)}
+                        className={`p-0.5 rounded-md transition-colors ${
+                          isMarked
+                            ? 'bg-[#EC4899]/25 text-[#EC4899]'
+                            : 'text-slate-400 hover:text-[#EC4899] hover:bg-white/10'
+                        }`}
+                        title={isFa ? 'نشانه‌گذاری' : 'Mark chord'}
+                      >
+                        {isMarked ? <Check className="w-3 h-3" /> : <Bookmark className="w-3 h-3" />}
+                      </button>
+                    </div>
                   </div>
 
                   {c.degreeLabel && (
@@ -882,18 +940,34 @@ export const ProgressionWorkspace: React.FC<ProgressionWorkspaceProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => onPreviewBar(bar)}
-                    className="text-start group focus:outline-none"
-                  >
-                    <div className="text-xs font-mono tabular-nums text-slate-400">
-                      {t.barWord} {idx + 1} {bar.degreeLabel ? `· ${bar.degreeLabel}` : ''}
-                    </div>
-                    <div className="text-lg font-semibold text-slate-100 group-hover:text-[#38BDF8] transition-colors" dir="ltr">
-                      {displaySym}
-                    </div>
-                  </button>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onPreviewBar(bar)}
+                      className="text-start group focus:outline-none min-w-0"
+                    >
+                      <div className="text-xs font-mono tabular-nums text-slate-400">
+                        {t.barWord} {idx + 1} {bar.degreeLabel ? `· ${bar.degreeLabel}` : ''}
+                      </div>
+                      <div className="text-lg font-semibold text-slate-100 group-hover:text-[#38BDF8] transition-colors truncate" dir="ltr">
+                        {displaySym}
+                      </div>
+                    </button>
+                    {!autoPlayOnClick && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          audioEngine.playChord(barNotes, instrument, bar.velocity, 1.3);
+                        }}
+                        title={isFa ? `پخش ${displaySym}` : `Play ${displaySym}`}
+                        aria-label={isFa ? `پخش ${displaySym}` : `Play ${displaySym}`}
+                        className="p-1.5 rounded-lg bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/10 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200 transition-colors shrink-0"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
 
                   <div className="flex items-center gap-1">
                     <button
@@ -1199,22 +1273,41 @@ export const ProgressionWorkspace: React.FC<ProgressionWorkspaceProps> = ({
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAddChordDirect(
-                        opt.rootQuarterStep,
-                        opt.quality,
-                        opt.degreeLabel,
-                        opt.inversion,
-                        opt.bassQuarterStep
-                      )
-                    }
-                    className="p-1.5 rounded-lg bg-[#38BDF8]/15 hover:bg-[#38BDF8]/30 text-[#38BDF8] shrink-0 transition-colors"
-                    title={isFa ? 'افزودن بعد از آخرین آکورد' : 'Append to progression'}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!autoPlayOnClick && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playChordAuditionNow(
+                            opt.rootQuarterStep,
+                            opt.quality,
+                            opt.inversion,
+                            opt.bassQuarterStep
+                          )
+                        }
+                        className="p-1.5 rounded-lg bg-white/10 hover:bg-[#0EA5E9] text-slate-200 hover:text-white transition-colors"
+                        title={isFa ? `پخش ${opt.symbol}` : `Play ${opt.symbol}`}
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAddChordDirect(
+                          opt.rootQuarterStep,
+                          opt.quality,
+                          opt.degreeLabel,
+                          opt.inversion,
+                          opt.bassQuarterStep
+                        )
+                      }
+                      className="p-1.5 rounded-lg bg-[#38BDF8]/15 hover:bg-[#38BDF8]/30 text-[#38BDF8] transition-colors"
+                      title={isFa ? 'افزودن بعد از آخرین آکورد' : 'Append to progression'}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

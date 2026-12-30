@@ -3,9 +3,10 @@
 
 @theme {
   --font-display: "Outfit", "Vazirmatn", system-ui, sans-serif;
-  --font-sans: "Plus Jakarta Sans", "Vazirmatn", system-ui, sans-serif;
+  --font-sans: "Inter", "Plus Jakarta Sans", "Vazirmatn", system-ui, sans-serif;
+  --font-key: "Outfit", "Inter", "Plus Jakarta Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --font-persian: "Vazirmatn", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-persian: "Inter", "Vazirmatn", "Plus Jakarta Sans", system-ui, sans-serif;
   --color-brand-blue: #38BDF8;
   --color-brand-sapphire: #3B82F6;
   --color-brand-pink: #EC4899;
@@ -131,8 +132,17 @@
   html[lang="fa"] button,
   html[lang="fa"] input,
   html[lang="fa"] select,
+  html[lang="fa"] option,
   html[lang="fa"] textarea {
-    font-family: var(--font-persian);
+    font-family: "Inter", "Vazirmatn", "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+
+  select,
+  select option {
+    font-family: "Inter", "Plus Jakarta Sans", "Vazirmatn", system-ui, sans-serif;
+    font-size: 12.5px;
+    font-weight: 500;
+    letter-spacing: 0.005em;
   }
 
   /* Smooth form elements inside Light and Dark modes */
@@ -148,10 +158,26 @@
     color: #0f172a;
   }
 
+  html:not(.dark) select option:checked {
+    background-color: #0f172a;
+    color: #ffffff;
+  }
+
   .dark select option {
     background-color: #0d1322;
     color: #f8fafc;
   }
+
+  .dark select option:checked {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+}
+
+.font-key {
+  font-family: var(--font-key);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.015em;
 }
 
 .tabular-nums {
@@ -387,6 +413,22 @@ html:not(.dark) .chordi-footer-banner {
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   box-sizing: border-box;
+  transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.38s ease, box-shadow 0.3s ease;
+}
+
+@keyframes cubeRevealIn {
+  0% {
+    opacity: 0;
+    transform: perspective(1200px) scale(0.78) rotateY(-28deg) translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1200px) scale(1) rotateY(0deg) translateY(0);
+  }
+}
+
+.cube-reveal-in {
+  animation: cubeRevealIn 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .no-scrollbar {

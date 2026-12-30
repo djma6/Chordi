@@ -1,4 +1,8 @@
-import { buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
+import {
+  alignVoicingToReferenceOctave,
+  buildChordVoicing,
+  formatChordSymbol,
+} from '../theory/chords.ts';
 import {
   GENERATED_PROGRESSION_LIBRARY,
   buildDiverseReferencePalette,
@@ -153,10 +157,13 @@ export function compileProgressionToMidiEvents(
   const events: MidiNoteEvent[] = [];
   let currentTick = 0;
 
+  let prevBarOctaveShift: number | null = null;
+  let prevVoicedMidis: number[] = [];
+
   bars.forEach((bar) => {
     const barTicks = Math.max(MIDI_PPQ / 2, Math.round(bar.beats * MIDI_PPQ));
     const octave = 4 + bar.octaveShift;
-    const voiced = buildChordVoicing(
+    const rawVoiced = buildChordVoicing(
       bar.rootQuarterStep,
       bar.quality,
       tuning,
@@ -164,10 +171,19 @@ export function compileProgressionToMidiEvents(
       bar.inversion,
       bar.bassQuarterStep
     );
-    if (voiced.length === 0) {
+    if (rawVoiced.length === 0) {
       currentTick += barTicks;
       return;
     }
+    const voiced =
+      prevBarOctaveShift !== null &&
+      bar.octaveShift === prevBarOctaveShift &&
+      prevVoicedMidis.length > 0 &&
+      typeof bar.bassQuarterStep !== 'number'
+        ? alignVoicingToReferenceOctave(rawVoiced, prevVoicedMidis, 24, 96)
+        : rawVoiced;
+    prevBarOctaveShift = bar.octaveShift;
+    prevVoicedMidis = voiced.map((n) => n.midi);
 
     const chordLabel = formatChordSymbol(bar.rootQuarterStep, bar.quality, tuning, bar.bassQuarterStep);
 

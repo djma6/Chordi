@@ -1,10 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronRight, Search, X } from 'lucide-react';
+import { ChevronRight, Search, Volume2, X } from 'lucide-react';
 import { ALL_SCALES } from '../theory/scales.ts';
 import { ALL_CHORD_DEFINITIONS, buildChordVoicing, formatChordSymbol } from '../theory/chords.ts';
 import { ALL_GENRES, ALL_MOODS } from '../midi/progressionEngine.ts';
-import { CompactChordKeyboard } from './CompactChordKeyboard.tsx';
+import { audioEngine } from '../audio/audioEngine.ts';
+import {
+  CompactChordKeyboard,
+  useAutoPlayOnClick,
+  usePreviewInstrument,
+} from './CompactChordKeyboard.tsx';
 import {
   CHORD_GROUP_LABELS,
   SCALE_GROUP_LABELS,
@@ -125,6 +130,8 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
   onSelectGenre,
 }) => {
   const { lang, isRtl, t, moodLabel, genreLabel } = useLanguage();
+  const autoPlayOnClick = useAutoPlayOnClick();
+  const previewInstrument = usePreviewInstrument();
   const [search, setSearch] = useState<string>('');
   const [flavorFilter, setFlavorFilter] = useState<ScaleFlavorFilter>('all');
   const [expandedTop, setExpandedTop] = useState<Record<string, boolean>>({
@@ -513,25 +520,49 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6 border border-transparent'
                                         }`}
                                       >
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            onSelectChordQuality(ch.quality);
-                                            onClose();
-                                          }}
-                                          className="w-full flex items-center justify-between gap-2 text-start focus:outline-none"
-                                        >
-                                          <span className="truncate">
-                                            {lang === 'fa' ? ch.persianName : ch.name}
-                                          </span>
-                                          <span className="font-mono text-[10px] text-slate-700 dark:text-slate-300 shrink-0" dir="ltr">
-                                            {chordSymbol}
-                                          </span>
-                                        </button>
+                                        <div className="w-full flex items-center justify-between gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onSelectChordQuality(ch.quality);
+                                              onClose();
+                                            }}
+                                            className="flex-1 min-w-0 flex items-center justify-between gap-2 text-start focus:outline-none"
+                                          >
+                                            <span className="truncate">
+                                              {lang === 'fa' ? ch.persianName : ch.name}
+                                            </span>
+                                            <span className="font-mono text-[10px] text-slate-700 dark:text-slate-300 shrink-0" dir="ltr">
+                                              {chordSymbol}
+                                            </span>
+                                          </button>
+                                          {!autoPlayOnClick && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                audioEngine.playChord(previewNotes, previewInstrument, 96, 1.3);
+                                              }}
+                                              title={lang === 'fa' ? `پخش ${chordSymbol}` : `Play ${chordSymbol}`}
+                                              aria-label={lang === 'fa' ? `پخش ${chordSymbol}` : `Play ${chordSymbol}`}
+                                              className="p-1 rounded-md bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/12 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200 shrink-0 transition-colors"
+                                            >
+                                              <Volume2 className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
                                         <CompactChordKeyboard
                                           notes={previewNotes}
                                           size="inline"
                                           chordLabel={chordSymbol}
+                                          onClick={() => {
+                                            if (!autoPlayOnClick) {
+                                              onSelectChordQuality(ch.quality);
+                                              return;
+                                            }
+                                            onSelectChordQuality(ch.quality);
+                                            onClose();
+                                          }}
                                         />
                                       </div>
                                     );

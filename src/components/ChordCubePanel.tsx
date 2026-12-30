@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Download,
+  Music,
   Play,
   Plus,
   RotateCcw,
@@ -25,7 +26,7 @@ import type {
 } from '../theory/types.ts';
 import { audioEngine } from '../audio/audioEngine.ts';
 import { downloadOneBarChordMidi } from '../midi/chordDragMidi.ts';
-import { CompactChordKeyboard } from './CompactChordKeyboard.tsx';
+import { CompactChordKeyboard, useAutoPlayOnClick } from './CompactChordKeyboard.tsx';
 import { useLanguage } from '../i18n/translations.tsx';
 
 interface ChordCubePanelProps {
@@ -57,14 +58,12 @@ interface CubeFaceConfig {
   id: string;
   labelFa: string;
   labelEn: string;
-  /** Exact orientation of the face relative to cube center */
   faceTransform: string;
-  /** Cube rotation needed to bring this face squarely to the front */
   viewRx: number;
   viewRy: number;
 }
 
-const CUBE_FACES: CubeFaceConfig[] = [
+const CHORD_CUBE_FACES: CubeFaceConfig[] = [
   { id: 'triads', labelFa: 'سه‌صدایی', labelEn: 'Triads', faceTransform: 'rotateY(0deg)', viewRx: 0, viewRy: 0 },
   { id: 'sevenths', labelFa: 'هفتم', labelEn: '7ths', faceTransform: 'rotateY(90deg)', viewRx: 0, viewRy: -90 },
   { id: 'extended', labelFa: 'نهم و گسترده', labelEn: 'Extended', faceTransform: 'rotateY(180deg)', viewRx: 0, viewRy: -180 },
@@ -85,12 +84,12 @@ const CHORD_FACE_QUALITIES: Record<number, ChordQuality[]> = {
 };
 
 const FACE_NORMALS: Array<[number, number, number]> = [
-  [0, 0, 1],   // front
-  [1, 0, 0],   // right
-  [0, 0, -1],  // back
-  [-1, 0, 0],  // left
-  [0, -1, 0],  // top
-  [0, 1, 0],   // bottom
+  [0, 0, 1],
+  [1, 0, 0],
+  [0, 0, -1],
+  [-1, 0, 0],
+  [0, -1, 0],
+  [0, 1, 0],
 ];
 
 function getFrontMostFaceIndex(rxDeg: number, ryDeg: number): number {
@@ -106,11 +105,8 @@ function getFrontMostFaceIndex(rxDeg: number, ryDeg: number): number {
 
   for (let i = 0; i < FACE_NORMALS.length; i++) {
     const [nx, ny, nz] = FACE_NORMALS[i];
-    // Apply rotateY(ry) then rotateX(rx) matching CSS transform order
-    const x1 = nx * cosY + nz * sinY;
     const z1 = -nx * sinY + nz * cosY;
     const z2 = ny * sinX + z1 * cosX;
-    void x1;
     if (z2 > bestZ) {
       bestZ = z2;
       bestIdx = i;
@@ -134,6 +130,7 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
 }) => {
   const { lang } = useLanguage();
   const isFa = lang === 'fa';
+  const autoPlayOnClick = useAutoPlayOnClick();
 
   const [selectedRootQS, setSelectedRootQS] = useState<number>(rootQuarterStep);
   const [showMicroNotes, setShowMicroNotes] = useState<boolean>(false);
@@ -147,11 +144,11 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
     bassQuarterStep: undefined,
   });
 
-  // Single cube orientation state
-  const [activeFace, setActiveFace] = useState<number>(0);
-  const [rotation, setRotation] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [pulseScale, setPulseScale] = useState<boolean>(false);
+  // Chord cube orientation
+  const [chordActiveFace, setChordActiveFace] = useState<number>(0);
+  const [chordRot, setChordRot] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
+  const [isDraggingChords, setIsDraggingChords] = useState<boolean>(false);
+  const [revealKey, setRevealKey] = useState<number>(0);
 
   const dragRef = useRef<{
     startX: number;
@@ -165,7 +162,7 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
 
   useEffect(() => {
     const updateSize = () => {
-      setCubeSize(window.innerWidth < 640 ? 250 : 288);
+      setCubeSize(window.innerWidth < 640 ? 248 : 288);
     };
     updateSize();
     window.addEventListener('resize', updateSize);
@@ -183,9 +180,9 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
     [scaleDegrees]
   );
 
-  const frontFaceIndex = useMemo(
-    () => (isDragging ? getFrontMostFaceIndex(rotation.rx, rotation.ry) : activeFace),
-    [isDragging, rotation.rx, rotation.ry, activeFace]
+  const frontChordFaceIdx = useMemo(
+    () => (isDraggingChords ? getFrontMostFaceIndex(chordRot.rx, chordRot.ry) : chordActiveFace),
+    [isDraggingChords, chordRot.rx, chordRot.ry, chordActiveFace]
   );
 
   const previewNotes: VoicedNote[] = useMemo(
@@ -230,33 +227,25 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
     ];
   }, [selectedRootQS, selectedChordSpec.quality, tuning, isFa]);
 
-  const goToFace = (idx: number) => {
-    const face = CUBE_FACES[idx];
-    setActiveFace(idx);
-    setRotation((prev) => {
+  const goToChordFace = (idx: number) => {
+    const face = CHORD_CUBE_FACES[idx];
+    setChordActiveFace(idx);
+    setChordRot((prev) => {
       const deltaY = ((((face.viewRy - prev.ry) % 360) + 540) % 360) - 180;
       return { rx: face.viewRx, ry: prev.ry + deltaY };
     });
   };
 
-  const handleSelectNote = (qs: number) => {
-    setSelectedRootQS(qs);
-    onSelectRoot(qs);
+  const playNoteNow = (qs: number) => {
     const { midi, centOffset } = quarterStepToMidiAndCents(qs, activeOctave, tuning);
-    audioEngine.triggerNote(midi, centOffset, instrument, 96, 0.95);
-    onSelectChord(qs, selectedChordSpec.quality, selectedChordSpec.inversion, selectedChordSpec.bassQuarterStep);
-
-    // Subtle crisp pulse animation without throwing cube faces off-axis
-    setPulseScale(true);
-    window.setTimeout(() => setPulseScale(false), 260);
+    audioEngine.triggerNote(midi, centOffset, instrument, 96, 1.0);
   };
 
-  const handleSelectChord = (
+  const playChordNow = (
     quality: ChordQuality,
     inversion: ChordInversion = 0,
     bassQuarterStep?: number
   ) => {
-    setSelectedChordSpec({ quality, inversion, bassQuarterStep });
     const voiced = buildChordVoicing(
       selectedRootQS,
       quality,
@@ -266,51 +255,71 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
       bassQuarterStep
     );
     audioEngine.playChord(voiced, instrument, 96, 1.45);
+  };
+
+  const handleSelectNote = (qs: number) => {
+    setSelectedRootQS(qs);
+    onSelectRoot(qs);
+    if (autoPlayOnClick) {
+      playNoteNow(qs);
+    }
+    onSelectChord(qs, selectedChordSpec.quality, selectedChordSpec.inversion, selectedChordSpec.bassQuarterStep);
+    setChordActiveFace(0);
+    setChordRot({ rx: 0, ry: 0 });
+    setRevealKey((k) => k + 1);
+  };
+
+  const handleSelectChord = (
+    quality: ChordQuality,
+    inversion: ChordInversion = 0,
+    bassQuarterStep?: number
+  ) => {
+    setSelectedChordSpec({ quality, inversion, bassQuarterStep });
+    if (autoPlayOnClick) {
+      playChordNow(quality, inversion, bassQuarterStep);
+    }
     onSelectChord(selectedRootQS, quality, inversion, bassQuarterStep);
   };
 
-  const handleScenePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Never hijack clicks on chord buttons inside cube faces
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
-      baseRx: rotation.rx,
-      baseRy: rotation.ry,
+      baseRx: chordRot.rx,
+      baseRy: chordRot.ry,
       moved: false,
     };
-    setIsDragging(true);
+    setIsDraggingChords(true);
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
-  const handleScenePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) drag.moved = true;
-    setRotation({
+    setChordRot({
       rx: Math.max(-90, Math.min(90, drag.baseRx - dy * 0.45)),
       ry: drag.baseRy + dx * 0.55,
     });
   };
 
-  const handleScenePointerUp = () => {
+  const handlePointerUp = () => {
     const drag = dragRef.current;
     if (!drag) return;
-    setIsDragging(false);
-    // Snap cleanly to the nearest cube face so it never sits crooked or broken
+    setIsDraggingChords(false);
     if (drag.moved) {
-      const nearest = getFrontMostFaceIndex(rotation.rx, rotation.ry);
-      goToFace(nearest);
+      goToChordFace(getFrontMostFaceIndex(chordRot.rx, chordRot.ry));
     }
     dragRef.current = null;
   };
 
-  const displayedNoteSteps = showMicroNotes ? MICROTONAL_STEPS : CHROMATIC_STEPS;
+  const noteSteps = showMicroNotes ? MICROTONAL_STEPS : CHROMATIC_STEPS;
 
   return (
-    <section className="liquid-glass rounded-2xl p-5 md:p-6 flex flex-col gap-6">
+    <section className="liquid-glass rounded-2xl p-5 md:p-6 flex flex-col gap-6 overflow-hidden">
       {/* Unified Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-white/10">
         <div className="flex items-center gap-3">
@@ -323,23 +332,22 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               {isFa
-                ? 'نت را از شبکه بالا انتخاب کنید؛ آکوردهای آن روی مکعب نمایش داده می‌شوند.'
-                : 'Pick a root note above to explore and audition its chords on the 3D cube.'}
+                ? 'نت پایه را از جدول نت‌ها انتخاب کنید تا آکوردهای آن روی مکعب نمایش داده شوند.'
+                : 'Select a root note from the grid below to explore its chords on the 3D cube.'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 text-xs">
-          <span className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-[#38BDF8]/12 border border-sky-200 dark:border-[#38BDF8]/30 font-semibold text-slate-900 dark:text-slate-100">
-            {isFa ? 'نت فعال: ' : 'Root: '}
-            <strong className="font-mono text-[#0369A1] dark:text-[#38BDF8]" dir="ltr">
-              {rootMeta.shortName}
-            </strong>
-            {isFa && <span className="text-slate-500 dark:text-slate-400 ms-1">({rootMeta.persianName})</span>}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-bold shadow-sm">
+            <Music className="w-3.5 h-3.5 text-[#38BDF8] dark:text-[#DB2777]" />
+            <span>{isFa ? 'نت فعال:' : 'Root:'}</span>
+            <span className="font-key" dir="ltr">{rootMeta.shortName}</span>
+            {isFa && <span className="font-medium opacity-85">({rootMeta.persianName})</span>}
           </span>
           <button
             type="button"
-            onClick={() => goToFace(0)}
+            onClick={() => goToChordFace(0)}
             title={isFa ? 'بازنشانی زاویه مکعب' : 'Reset cube angle'}
             className="p-2 rounded-xl glass-btn text-slate-700 dark:text-slate-300"
           >
@@ -348,19 +356,19 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
         </div>
       </div>
 
-      {/* Step 1: Clean, Always-Clickable Note Grid */}
-      <div className="flex flex-col gap-2.5">
+      {/* CLEAN GRID VIEW OF ALL 12 NOTES */}
+      <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-            {isFa ? '۱. انتخاب نت پایه (کلیک برای پخش)' : '1. Choose Root Note'}
+          <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+            {isFa ? '۱. انتخاب نت پایه (کلیک برای پخش و نمایش آکوردها)' : '1. Choose Root Note'}
           </span>
           <div className="flex items-center gap-1 bg-slate-100 dark:bg-black/40 p-0.5 rounded-xl border border-slate-200 dark:border-white/12 text-[11px]">
             <button
               type="button"
               onClick={() => setShowMicroNotes(false)}
-              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+              className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
                 !showMicroNotes
-                  ? 'bg-sky-500 text-white shadow-sm'
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
                   : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -369,9 +377,9 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
             <button
               type="button"
               onClick={() => setShowMicroNotes(true)}
-              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+              className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
                 showMicroNotes
-                  ? 'bg-amber-500 text-white shadow-sm'
+                  ? 'bg-amber-600 text-white shadow-sm'
                   : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -380,49 +388,77 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-12 gap-1.5" dir="ltr">
-          {displayedNoteSteps.map((qs) => {
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-12 gap-2" dir="ltr">
+          {noteSteps.map((qs) => {
             const meta = getQuarterToneMeta(qs);
             const active = normalizeQuarterStep(qs) === normalizeQuarterStep(selectedRootQS);
             const inActiveScale = scalePcSet.size > 0 && scalePcSet.has(qs);
+
             return (
-              <button
-                key={`root-${qs}`}
-                type="button"
-                onClick={() => handleSelectNote(qs)}
-                className={`relative rounded-xl py-2 px-1.5 flex flex-col items-center justify-center border text-center transition-all duration-100 active:scale-95 ${
+              <div
+                key={`grid-note-${qs}`}
+                className={`relative rounded-2xl flex flex-col items-stretch border-2 transition-all duration-150 ${
                   active
-                    ? 'bg-gradient-to-br from-[#0EA5E9] to-[#EC4899] text-white border-white shadow-[0_4px_14px_rgba(236,72,153,0.4)]'
+                    ? 'bg-gradient-to-br from-[#0EA5E9] to-[#EC4899] text-white border-white shadow-[0_8px_22px_rgba(236,72,153,0.38)] scale-[1.03]'
                     : meta.isQuarterTone
-                    ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/12 dark:hover:bg-amber-500/22 border-amber-300/80 dark:border-amber-400/35 text-amber-900 dark:text-amber-200'
+                    ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/14 dark:hover:bg-amber-500/24 border-amber-300/80 dark:border-amber-400/40 text-amber-950 dark:text-amber-100'
                     : inActiveScale
-                    ? 'bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 border-sky-300 dark:border-sky-400/45 text-slate-900 dark:text-sky-100'
-                    : 'bg-white hover:bg-sky-50 dark:bg-white/6 dark:hover:bg-white/12 border-slate-200 dark:border-white/12 text-slate-800 dark:text-slate-100'
+                    ? 'bg-sky-50 hover:bg-sky-100 dark:bg-[#38BDF8]/14 dark:hover:bg-[#38BDF8]/24 border-sky-400/70 dark:border-[#38BDF8]/50 text-slate-900 dark:text-white'
+                    : 'bg-white hover:bg-sky-50 dark:bg-white/6 dark:hover:bg-white/14 border-slate-200 dark:border-white/12 text-slate-900 dark:text-slate-100'
                 }`}
               >
-                <span className="font-mono text-xs font-bold leading-tight">{meta.shortName}</span>
-                <span
-                  className={`text-[10px] leading-tight mt-0.5 truncate max-w-full ${
-                    active ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'
-                  }`}
+                <button
+                  type="button"
+                  onClick={() => handleSelectNote(qs)}
+                  className="w-full py-3 px-2 flex flex-col items-center justify-center gap-1 text-center cursor-pointer active:scale-95 transition-transform"
                 >
-                  {isFa ? meta.persianName : meta.isQuarterTone ? '¼' : meta.accidental === 'natural' ? 'nat' : 'acc'}
-                </span>
-              </button>
+                  <span className="font-key text-lg sm:text-xl font-extrabold leading-none tracking-tight">
+                    {meta.shortName}
+                  </span>
+                  <span
+                    className={`text-[11px] font-semibold leading-tight truncate max-w-full ${
+                      active ? 'text-white/95' : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {isFa ? meta.persianName : meta.isQuarterTone ? '¼ tone' : meta.accidental === 'natural' ? 'nat' : 'acc'}
+                  </span>
+                </button>
+                {!autoPlayOnClick && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      playNoteNow(qs);
+                    }}
+                    title={isFa ? `پخش نت ${meta.shortName}` : `Play ${meta.shortName}`}
+                    aria-label={isFa ? `پخش نت ${meta.shortName}` : `Play ${meta.shortName}`}
+                    className={`absolute top-1 right-1 p-1 rounded-lg transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white/25 hover:bg-white/40 text-white'
+                        : 'bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/15 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <Volume2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             );
           })}
         </div>
       </div>
 
-      {/* Step 2: Single 3D Chord Cube + Integrated Live Preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center pt-2 border-t border-slate-200 dark:border-white/10">
-        {/* Left: ONE Centered 3D Cube + Face Selector */}
+      {/* 2. 3D CHORD CUBE + INTEGRATED LIVE PREVIEW */}
+      <div
+        key={`chord-stage-${revealKey}`}
+        className="cube-reveal-in grid grid-cols-1 lg:grid-cols-12 gap-6 items-center pt-4 border-t border-slate-200 dark:border-white/10"
+      >
+        {/* Left: 3D Chord Cube */}
         <div className="lg:col-span-6 flex flex-col items-center gap-4">
           <div className="w-full flex items-center justify-between text-xs">
             <span className="font-bold text-slate-800 dark:text-slate-200">
-              {isFa ? '۲. مکعب آکوردها' : '2. Chord Cube'}
-              <span className="ms-1.5 font-mono text-[#DB2777] dark:text-[#F472B6]" dir="ltr">
-                ({rootMeta.shortName})
+              {isFa ? '۲. مکعب آکوردهای ' : '2. Chord Cube for '}
+              <span className="font-key text-[#DB2777] dark:text-[#F472B6]" dir="ltr">
+                {rootMeta.shortName}
               </span>
             </span>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -431,44 +467,44 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
           </div>
 
           <div
-            className="chord-cube-scene w-full flex items-center justify-center rounded-2xl bg-slate-100/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/8 select-none touch-none cursor-grab active:cursor-grabbing"
+            className="chord-cube-scene w-full flex items-center justify-center rounded-3xl bg-slate-100/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 select-none touch-none cursor-grab active:cursor-grabbing"
             style={{ height: cubeSize + 84 }}
-            onPointerDown={handleScenePointerDown}
-            onPointerMove={handleScenePointerMove}
-            onPointerUp={handleScenePointerUp}
-            onPointerCancel={handleScenePointerUp}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
           >
             <div
               className="chord-cube-3d"
               style={{
                 width: cubeSize,
                 height: cubeSize,
-                transform: `translateZ(-${halfZ}px) rotateX(${rotation.rx}deg) rotateY(${rotation.ry}deg) scale(${pulseScale ? 1.035 : 1})`,
-                transition: isDragging
+                transform: `translateZ(-${halfZ}px) rotateX(${chordRot.rx}deg) rotateY(${chordRot.ry}deg)`,
+                transition: isDraggingChords
                   ? 'none'
                   : 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)',
               }}
             >
-              {CUBE_FACES.map((face, fIdx) => {
-                const isFront = fIdx === frontFaceIndex;
+              {CHORD_CUBE_FACES.map((face, fIdx) => {
+                const isFront = fIdx === frontChordFaceIdx;
                 return (
                   <div
                     key={face.id}
                     className={`chord-cube-face rounded-2xl p-3.5 flex flex-col gap-2.5 bg-white dark:bg-[#11182C] border-2 shadow-xl ${
                       isFront
-                        ? 'border-[#EC4899]/65 dark:border-[#EC4899]/70 shadow-[0_0_28px_rgba(236,72,153,0.16)]'
+                        ? 'border-[#EC4899]/75 shadow-[0_0_28px_rgba(236,72,153,0.18)]'
                         : 'border-sky-300/50 dark:border-[#38BDF8]/35 opacity-95'
                     }`}
                     style={{
                       transform: `${face.faceTransform} translateZ(${halfZ}px)`,
-                      pointerEvents: isFront && !isDragging ? 'auto' : 'none',
+                      pointerEvents: isFront && !isDraggingChords ? 'auto' : 'none',
                     }}
                   >
                     <div className="flex items-center justify-between text-[11px] font-bold pb-1.5 border-b border-slate-200 dark:border-white/10">
                       <span className="text-[#DB2777] dark:text-[#F472B6]">
                         {isFa ? face.labelFa : face.labelEn}
                       </span>
-                      <span className="font-mono text-[#0369A1] dark:text-[#38BDF8]" dir="ltr">
+                      <span className="font-key text-[#0369A1] dark:text-[#38BDF8]" dir="ltr">
                         {rootMeta.shortName}
                       </span>
                     </div>
@@ -483,12 +519,9 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
                             selectedChordSpec.inversion === 0 &&
                             selectedChordSpec.bassQuarterStep === undefined;
                           return (
-                            <button
+                            <div
                               key={`${face.id}-${quality}`}
-                              type="button"
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={() => handleSelectChord(quality, 0, undefined)}
-                              className={`rounded-xl px-2 py-2 flex flex-col items-center justify-center border text-center transition-all duration-100 active:scale-95 cursor-pointer ${
+                              className={`relative rounded-xl border transition-all duration-100 ${
                                 isSelected
                                   ? 'bg-gradient-to-br from-[#0EA5E9] to-[#EC4899] text-white border-white shadow-md'
                                   : def.isMicrotonal
@@ -496,17 +529,43 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
                                   : 'bg-slate-50 hover:bg-sky-50 dark:bg-white/8 dark:hover:bg-[#38BDF8]/20 border-slate-200 dark:border-white/14 text-slate-900 dark:text-slate-100'
                               }`}
                             >
-                              <span className="font-mono text-xs font-bold leading-tight truncate max-w-full">
-                                {sym}
-                              </span>
-                              <span
-                                className={`text-[9px] mt-0.5 truncate max-w-full ${
-                                  isSelected ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'
-                                }`}
+                              <button
+                                type="button"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={() => handleSelectChord(quality, 0, undefined)}
+                                className="w-full px-2 py-2 flex flex-col items-center justify-center text-center active:scale-95 cursor-pointer"
                               >
-                                {isFa ? def.persianName : def.name.split(' ')[0]}
-                              </span>
-                            </button>
+                                <span className="font-key text-xs font-bold leading-tight truncate max-w-full">
+                                  {sym}
+                                </span>
+                                <span
+                                  className={`text-[9px] mt-0.5 truncate max-w-full ${
+                                    isSelected ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {isFa ? def.persianName : def.name.split(' ')[0]}
+                                </span>
+                              </button>
+                              {!autoPlayOnClick && (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    playChordNow(quality, 0, undefined);
+                                  }}
+                                  title={isFa ? `پخش ${sym}` : `Play ${sym}`}
+                                  aria-label={isFa ? `پخش ${sym}` : `Play ${sym}`}
+                                  className={`absolute top-1 right-1 p-0.5 rounded-md cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-white/25 hover:bg-white/40 text-white'
+                                      : 'bg-slate-200/80 hover:bg-[#0EA5E9] hover:text-white dark:bg-white/15 dark:hover:bg-[#38BDF8] dark:hover:text-slate-950 text-slate-700 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <Volume2 className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
@@ -522,7 +581,7 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
                               type="button"
                               onPointerDown={(e) => e.stopPropagation()}
                               onClick={() => handleSelectChord(selectedChordSpec.quality, item.inv, item.bass)}
-                              className={`rounded-xl px-2 py-2.5 border text-center text-[11px] font-semibold transition-all duration-100 active:scale-95 truncate cursor-pointer ${
+                              className={`rounded-xl px-2 py-2.5 border text-center font-key text-[11px] font-semibold transition-all duration-100 active:scale-95 truncate cursor-pointer ${
                                 isSelected
                                   ? 'bg-gradient-to-br from-[#0EA5E9] to-[#EC4899] text-white border-white shadow-md'
                                   : 'bg-slate-50 hover:bg-pink-50 dark:bg-white/8 dark:hover:bg-[#EC4899]/20 border-slate-200 dark:border-white/14 text-slate-900 dark:text-slate-100'
@@ -540,18 +599,18 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
             </div>
           </div>
 
-          {/* 6 Face Switch Buttons */}
+          {/* 6 Chord Face Switch Buttons */}
           <div className="w-full grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-            {CUBE_FACES.map((face, idx) => {
-              const active = idx === activeFace;
+            {CHORD_CUBE_FACES.map((face, idx) => {
+              const active = idx === chordActiveFace;
               return (
                 <button
                   key={`face-btn-${face.id}`}
                   type="button"
-                  onClick={() => goToFace(idx)}
+                  onClick={() => goToChordFace(idx)}
                   className={`py-2 px-1.5 rounded-xl text-[11px] font-semibold border transition-all truncate ${
                     active
-                      ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white border-transparent shadow-sm'
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 border-transparent shadow-sm'
                       : 'bg-slate-100 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:bg-sky-50 dark:hover:bg-white/12'
                   }`}
                 >
@@ -576,10 +635,10 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
             </div>
 
             <div className="flex items-baseline gap-3">
-              <span className="text-4xl font-mono font-extrabold text-slate-900 dark:text-slate-100" dir="ltr">
+              <span className="text-4xl font-key font-extrabold text-slate-900 dark:text-slate-100" dir="ltr">
                 {previewSymbol}
               </span>
-              <span className="text-xs font-mono text-slate-500 dark:text-slate-400" dir="ltr">
+              <span className="text-xs font-key text-slate-500 dark:text-slate-400" dir="ltr">
                 C{activeOctave} ·{' '}
                 {selectedChordSpec.inversion === 0
                   ? isFa
@@ -589,7 +648,7 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono" dir="ltr">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-key" dir="ltr">
               {previewNotes.map((n, i) => (
                 <span
                   key={`${n.midi}-${i}`}
@@ -614,6 +673,7 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
               notes={previewNotes}
               size="card"
               chordLabel={previewSymbol}
+              onClick={() => audioEngine.playChord(previewNotes, instrument, 96, 1.45)}
               octaveLabel={`C${activeOctave} · ${isFa ? previewDef.persianName : previewDef.name}`}
             />
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
