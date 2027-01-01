@@ -85,19 +85,103 @@ export const CHORD_GROUP_LABELS: Record<AppLanguage, Record<ChordCategoryGroup, 
   },
 };
 
+export const TUNING_GROUP_LABELS_I18N: Record<
+  AppLanguage,
+  Record<'standard' | 'iranian' | 'world' | 'custom', string>
+> = {
+  fa: {
+    standard: 'استاندارد و تاریخی اروپا',
+    iranian: 'موسیقی ایرانی و محلی',
+    world: 'عربی، ترکی و جهانی',
+    custom: 'دستی و سفارشی',
+  },
+  en: {
+    standard: 'Standard & Historical',
+    iranian: 'Iranian Radif & Regional',
+    world: 'Arabic, Turkish & World',
+    custom: 'Custom Manual',
+  },
+};
+
 export const TUNING_OPTIONS_I18N: Record<
   AppLanguage,
   Record<TuningSystem, { label: string; detail: string }>
 > = {
   fa: {
-    '24tet-vaziri': { label: 'ربع‌پرده ۲۴ پرده‌ای (وزیری)', detail: 'فواصل دقیق ۵۰ سنتی کرن و سری' },
-    'traditional-farhat': { label: 'وزیری - فرهت (آکوستیک)', detail: 'فواصل اصیل ردیف موسیقی ایرانی' },
-    '12tet-approx': { label: 'استاندارد ۱۲ پرده‌ای', detail: 'کوک جهانی و ایمن برای سازهای کلیدی' },
+    '12tet-approx': { label: 'استاندارد ۱۲ پرده‌ای (12-TET)', detail: 'کوک جهانی و ایمن برای سازهای کلیدی' },
+    '24tet-vaziri': { label: 'ربع‌پرده ۲۴ پرده‌ای (وزیری)', detail: 'فواصل دقیق ۵۰ سنتی کرن و سری (سوم و هفتم کرن)' },
+    'just-intonation': { label: 'کوک خالص (Just Intonation)', detail: 'نسبت‌های آکوستیک خالص ۵-لیمیت بدون ضربان' },
+    pythagorean: { label: 'کوک فیثاغورسی (Pythagorean)', detail: 'مبتنی بر پنجم‌های خالص ۳:۲ باستانی' },
+    meantone: { label: 'کوک میان‌تن ربع‌کاما (Meantone)', detail: 'دوره رنسانس با سوم‌های بزرگ بسیار شیرین' },
+    'werckmeister-iii': { label: 'ورک‌مایستر ۳ (باروک / باخ)', detail: 'خوش‌کوک کلاسیک برای رپرتوار باخ' },
+    'kirnberger-iii': { label: 'کیرن‌برگر ۳ (Kirnberger)', detail: 'تعادل آکوستیک بین فیثاغورسی و خالص' },
+    vallotti: { label: 'کوک والوتی (Vallotti)', detail: 'رنگ‌آمیزی متمایز برای هر گام ماژور و مینور' },
+    'verdi-432': { label: 'کوک ۴۳۲ هرتز (وردی)', detail: 'لا = ۴۳۲ هرتز (−۳۲ سنت روی همه نت‌ها)' },
+
+    'traditional-farhat': { label: 'وزیری - فرهت (آکوستیک ردیف)', detail: 'فواصل اصیل تئوری دکتر هرمز فرهت' },
+    bandari: { label: 'کوک بندری (جنوب ایران)', detail: 'حال‌وهوای نی‌انبان و خلیج فارس (دوم و ششم کرن، سوم خنثی)' },
+    shur: { label: 'کوک دستگاه شور', detail: 'دوم کرن (−۶۰ سنت) و حال‌وهوای مرکزی ردیف' },
+    dashti: { label: 'کوک دشتی (آواز دشتی)', detail: 'پنجم متغیر کرن (−۶۰ سنت) و حس اصیل آواز دشتی' },
+    segah: { label: 'کوک دستگاه سه‌گاه', detail: 'سوم، ششم و هفتم کرن (−۵۵ سنت) اصیل' },
+    chahargah: { label: 'کوک دستگاه چهارگاه', detail: 'دوم و ششم کرن (−۶۲ سنت) با اوج باشکوه' },
+    homayoun: { label: 'کوک دستگاه همایون', detail: 'دوم کرن کشیده (−۶۵ سنت) با سوم بزرگ درخشان' },
+    esfahan: { label: 'کوک آواز بیات اصفهان', detail: 'ششم کرن (−۵۰ سنت) و نت محسوس حساس' },
+    mahur: { label: 'کوک دستگاه ماهور', detail: 'ساختار ماژور با لطافت ربع‌پرده‌ای ایرانی' },
+    nava: { label: 'کوک دستگاه نوا', detail: 'رنگ متفکرانه با دوم و ششم کرن نرم' },
+    kordi: { label: 'کوک کُردی و لری', detail: 'الگوی محلی غرب ایران با سوم خنثی' },
+    'azeri-mugham': { label: 'کوک مقام آذری', detail: 'فواصل بیات‌شیراز و مقام‌های قفقاز' },
+
+    'arabic-rast': { label: 'مقام راست (عربی)', detail: 'سوم و هفتم نیم‌بمل (−۵۰ سنت)' },
+    'arabic-bayati': { label: 'مقام بیاتی (عربی)', detail: 'دوم و ششم نیم‌بمل (−۵۰ سنت)' },
+    'arabic-hijaz': { label: 'مقام حجاز (عربی)', detail: 'دوم افزوده نرم و رنگ شرقی اصیل' },
+    'arabic-saba': { label: 'مقام صبا (عربی)', detail: 'دوم نیم‌بمل و چهارم کاسته غمگین' },
+    'turkish-53tet': { label: 'کوک ۵۳ کامای ترکی', detail: 'کاماهای دقیق هلدریان موسیقی عثمانی' },
+    'indian-shruti': { label: 'کوک ۲۲ شروتی هندی', detail: 'فواصل خالص راگاهای کلاسیک هند' },
+    'gamelan-slendro': { label: 'گاملان اسلندرو (اندونزی)', detail: 'کوک پنج‌نتی شبه‌مساوی سنتی جاوه' },
+    'gamelan-pelog': { label: 'گاملان پلوگ (اندونزی)', detail: 'کوک هفت‌نتی رنگین‌کمانی جاوه' },
+    'harmonic-series': { label: 'سری هارمونیک طبیعی', detail: 'اورتون‌های طبیعی فیزیک صوت' },
+    '19tet': { label: 'کوک ۱۹ پرده‌ای (19-TET)', detail: 'تقسیم اکتاوی با سوم‌های بسیار نرم' },
+    '31tet': { label: 'کوک ۳۱ پرده‌ای (31-TET)', detail: 'تقسیم دقیق هویگنس برای میان‌تن کامل' },
+
+    custom: { label: 'کوک دستی (انتخاب نت‌های کرن)', detail: 'کلیک کنید تا نت‌های دلخواه را کرن (−۵۰ سنت) کنید' },
   },
   en: {
-    '24tet-vaziri': { label: '24-TET', detail: 'Exact 50¢ quarter-tones' },
-    'traditional-farhat': { label: 'Vaziri-Farhat', detail: 'Iranian Radif acoustic intervals' },
-    '12tet-approx': { label: 'Acoustic 12-TET Safe', detail: 'Standard 12-tone MIDI pitch' },
+    '12tet-approx': { label: 'Standard 12-TET', detail: 'Universal equal temperament MIDI tuning' },
+    '24tet-vaziri': { label: '24-TET (Vaziri)', detail: 'Exact 50¢ quarter-tones (Koron 3rd/7th)' },
+    'just-intonation': { label: 'Just Intonation (5-Limit)', detail: 'Pure beatless harmonic frequency ratios' },
+    pythagorean: { label: 'Pythagorean Tuning', detail: 'Built from pure 3:2 perfect fifths' },
+    meantone: { label: 'Quarter-Comma Meantone', detail: 'Renaissance tuning with sweet major 3rds' },
+    'werckmeister-iii': { label: 'Werckmeister III', detail: 'Classic Baroque well-temperament (Bach)' },
+    'kirnberger-iii': { label: 'Kirnberger III', detail: 'Balanced pure & Pythagorean fifths' },
+    vallotti: { label: 'Vallotti Well-Temperament', detail: 'Expressive key color across all 12 keys' },
+    'verdi-432': { label: 'Verdi A=432 Hz', detail: 'Global −31.8¢ shift relative to A=440 Hz' },
+
+    'traditional-farhat': { label: 'Vaziri-Farhat (Radif)', detail: 'Iranian Radif acoustic intervals' },
+    bandari: { label: 'Bandari (Southern Iran)', detail: 'Persian Gulf & Ney-Anban Koron 2nd/6th feel' },
+    shur: { label: 'Dastgah-e Shur', detail: 'Signature Koron 2nd (−60¢) central mode' },
+    dashti: { label: 'Dashti Tuning', detail: 'Avaz-e Dashti variable Koron 5th (−60¢)' },
+    segah: { label: 'Dastgah-e Segah', detail: 'Koron 3rd, 6th & 7th (−55¢) phrasing' },
+    chahargah: { label: 'Dastgah-e Chahargah', detail: 'Koron 2nd & 6th (−62¢) heroic inflection' },
+    homayoun: { label: 'Dastgah-e Homayoun', detail: 'Deep Koron 2nd (−65¢) with bright major 3rd' },
+    esfahan: { label: 'Bayat-e Esfahan', detail: 'Koron 6th (−50¢) & expressive leading tone' },
+    mahur: { label: 'Dastgah-e Mahur', detail: 'Iranian major mode subtle inflection' },
+    nava: { label: 'Dastgah-e Nava', detail: 'Soft Koron 2nd & 6th contemplative color' },
+    kordi: { label: 'Kurdish / Lori Folk', detail: 'Western Iranian folk neutral inflection' },
+    'azeri-mugham': { label: 'Azerbaijani Mugham', detail: 'Bayati-Shiraz & Caucasus micro-offsets' },
+
+    'arabic-rast': { label: 'Maqam Rast (Arabic)', detail: 'Half-flat 3rd & 7th (−50¢)' },
+    'arabic-bayati': { label: 'Maqam Bayati (Arabic)', detail: 'Half-flat 2nd & 6th (−50¢)' },
+    'arabic-hijaz': { label: 'Maqam Hijaz (Arabic)', detail: 'Softened augmented 2nd Oriental color' },
+    'arabic-saba': { label: 'Maqam Saba (Arabic)', detail: 'Half-flat 2nd & diminished 4th' },
+    'turkish-53tet': { label: 'Turkish 53-TET (Holdrian)', detail: 'Ottoman comma intonation system' },
+    'indian-shruti': { label: 'Indian 22-Shruti', detail: 'Classical Raga just micro-intervals' },
+    'gamelan-slendro': { label: 'Gamelan Slendro', detail: 'Traditional Javanese near-equidistant scale' },
+    'gamelan-pelog': { label: 'Gamelan Pelog', detail: 'Javanese 7-tone resonant tuning' },
+    'harmonic-series': { label: 'Harmonic Series', detail: 'Pure physical acoustic overtones' },
+    '19tet': { label: '19-TET Equal Division', detail: 'Rich meantone-like 19-step octave' },
+    '31tet': { label: '31-TET (Huygens-Fokker)', detail: 'High-precision extended meantone system' },
+
+    custom: { label: 'Custom Manual (Pick Koron)', detail: 'Open window to pick notes to Koron (−50¢)' },
   },
 };
 

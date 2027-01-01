@@ -36,6 +36,7 @@ import { getApproximateDbBytes, getMergedSongDatabase } from '../data/famousSong
 import type { AudioDriverMode, AudioSettings, InstrumentType, PianoVoiceMode } from '../theory/types.ts';
 import { buildChordVoicing } from '../theory/chords.ts';
 import { useLanguage } from '../i18n/translations.tsx';
+import { APP_VERSION, APP_VERSION_LABEL } from '../version.ts';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -192,9 +193,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center gap-2.5">
                 <Sliders className="w-5 h-5 text-[#0284C7] dark:text-[#38BDF8]" />
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    {isFa ? 'تنظیمات استودیو کوردی' : 'Chordi Studio Settings'}
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                      {isFa ? 'تنظیمات استودیو کوردی' : 'Chordi Studio Settings'}
+                    </h2>
+                    <span
+                      dir="ltr"
+                      className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-[#0EA5E9]/16 to-[#EC4899]/16 border border-[#0284C7]/35 dark:border-[#38BDF8]/40 text-[11px] font-mono font-bold text-[#0369A1] dark:text-[#38BDF8] tabular-nums"
+                    >
+                      {APP_VERSION_LABEL}
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     {isFa
                       ? 'زبان، ذخیره و بارگذاری پروژه، کنترلر میدی، کارت صدا، پشتیبان‌گیری و بانک آهنگ‌ها'
@@ -516,6 +525,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }
                     className="w-full bg-white dark:bg-black/50 border border-slate-300 dark:border-white/15 rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
                   >
+                    <option value="web-low-latency">
+                      {isFa ? 'صدای تعاملی کم‌تأخیر مرورگر (استاندارد)' : 'Web Audio Interactive (Standard)'}
+                    </option>
                     <option value="asio-desktop">
                       {isFa ? 'درایور کم‌تأخیر حرفه‌ای (دسکتاپ)' : 'ASIO Low-Latency (Desktop)'}
                     </option>
@@ -524,9 +536,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </option>
                     <option value="coreaudio">
                       {isFa ? 'صدای هسته سیستم‌عامل مک' : 'CoreAudio (macOS)'}
-                    </option>
-                    <option value="web-low-latency">
-                      {isFa ? 'صدای تعاملی کم‌تأخیر مرورگر' : 'Web Audio Interactive (Browser)'}
                     </option>
                   </select>
                 </label>
@@ -767,10 +776,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </p>
                     </div>
                   </div>
-                  <span className="px-3 py-1 rounded-full bg-white/80 dark:bg-black/45 border border-[#DB2777]/35 dark:border-[#EC4899]/40 text-[11px] font-bold text-[#BE185D] dark:text-[#F472B6] inline-flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>{isFa ? 'رایگان و دارای حق نشر' : 'Free · Copyright Protected'}</span>
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      dir={isFa ? 'rtl' : 'ltr'}
+                      className="px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-500/15 border border-[#0284C7]/35 dark:border-[#38BDF8]/45 text-[11px] font-bold text-[#0369A1] dark:text-[#38BDF8] tabular-nums"
+                    >
+                      {isFa ? (
+                        <>
+                          نسخه <bdi dir="ltr" className="font-mono">{APP_VERSION}</bdi>
+                        </>
+                      ) : (
+                        <span className="font-mono">Version {APP_VERSION}</span>
+                      )}
+                    </span>
+                    <span className="px-3 py-1 rounded-full bg-white/80 dark:bg-black/45 border border-[#DB2777]/35 dark:border-[#EC4899]/40 text-[11px] font-bold text-[#BE185D] dark:text-[#F472B6] inline-flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>{isFa ? 'رایگان و دارای حق نشر' : 'Free · Copyright Protected'}</span>
+                    </span>
+                  </div>
                 </div>
 
                 {isFa ? (
@@ -865,7 +888,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   </div>
                   <span dir="ltr" className="font-mono text-[11px] font-extrabold tracking-widest bg-gradient-to-r from-[#0284C7] to-[#EC4899] bg-clip-text text-transparent">
-                    MA6 Soft · © DJMA6
+                    MA6 Soft · © DJMA6 · {APP_VERSION_LABEL}
                   </span>
                 </div>
               </section>

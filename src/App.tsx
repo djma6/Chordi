@@ -25,7 +25,16 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { getScaleById, resolveScale } from './theory/scales.ts';
 import { buildChordVoicing, formatChordSymbol } from './theory/chords.ts';
-import { getQuarterToneMeta, normalizePitchClass12, normalizeQuarterStep } from './theory/tuning.ts';
+import {
+  TUNING_SYSTEM_CATALOG,
+  getCustomKoronCount,
+  getCustomTuningOffsets,
+  getMicrotonalLiveCentOffset,
+  getQuarterToneMeta,
+  midiAndCentsToHz,
+  normalizeQuarterStep,
+  setCustomTuningOffsets,
+} from './theory/tuning.ts';
 import { mapScaleToCamelot } from './theory/camelot.ts';
 import {
   detectChordFromMidiNotes,
@@ -93,7 +102,8 @@ import { AudioAnalysisPanel } from './components/AudioAnalysisPanel.tsx';
 import { ChordCubePanel } from './components/ChordCubePanel.tsx';
 import { PreviewInstrumentProvider } from './components/CompactChordKeyboard.tsx';
 import { OfflineIndicator } from './components/PWAInstallButton.tsx';
-import { TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
+import { CustomTuningModal } from './components/CustomTuningModal.tsx';
+import { TUNING_GROUP_LABELS_I18N, TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 
 type WorkspaceTab = 'theory' | 'scales' | 'cube' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
 
@@ -109,7 +119,7 @@ const PRACTICE_SCORES_KEY = 'chordi_practice_best_scores_v1';
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const BACKUP_CHECK_INTERVAL_MS = 60 * 1000;
 
-const TUNING_IDS: TuningSystem[] = ['12tet-approx', '24tet-vaziri', 'traditional-farhat'];
+const TUNING_GROUP_ORDER = ['standard', 'iranian', 'world', 'custom'] as const;
 
 const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   driverMode: 'web-low-latency',
@@ -214,6 +224,12 @@ export default function App() {
   const [rootQuarterStep, setRootQuarterStep] = useState<number>(0);
   const [scaleLockEnabled, setScaleLockEnabled] = useState<boolean>(false);
   const [tuning, setTuning] = useState<TuningSystem>('12tet-approx');
+  const [customTuningOffsets, setCustomTuningOffsetsState] = useState<Record<number, number>>(() =>
+    getCustomTuningOffsets()
+  );
+  const [tuningVersion, setTuningVersion] = useState<number>(0);
+  const [isCustomTuningOpen, setIsCustomTuningOpen] = useState<boolean>(false);
+  const [tuningSearchQuery, setTuningSearchQuery] = useState<string>('');
   const [instrument, setInstrument] = useState<InstrumentType>('piano');
   const [instrumentDockMode, setInstrumentDockMode] = useState<'piano' | 'guitar' | 'split'>('piano');
   const [showAllMicroKeys, setShowAllMicroKeys] = useState<boolean>(false);
@@ -532,8 +548,13 @@ export default function App() {
     };
   }, []);
 
+  const resolvedDegrees = useMemo(
+    () => (scaleId ? resolveScale(scaleId, rootQuarterStep, tuning) : []),
+    [scaleId, rootQuarterStep, tuning, tuningVersion]
+  );
+
   const activeChord = useMemo(() => {
-    const notes = buildChordVoicing(
+    const rawNotes = buildChordVoicing(
       chordSelection.rootQuarterStep,
       chordSelection.quality,
       tuning,
@@ -541,6 +562,15 @@ export default function App() {
       chordSelection.inversion,
       chordSelection.bassQuarterStep
     );
+    const notes =
+      tuning === '12tet-approx'
+        ? rawNotes
+        : rawNotes.map((n) => {
+            if (Math.abs(n.centOffset) >= 1) return n;
+            const eff = getMicrotonalLiveCentOffset(n.midi, tuning, rootQuarterStep, resolvedDegrees);
+            if (Math.abs(eff) < 1) return n;
+            return { ...n, centOffset: eff, freqHz: midiAndCentsToHz(n.midi, eff) };
+          });
     const label = formatChordSymbol(
       chordSelection.rootQuarterStep,
       chordSelection.quality,
@@ -548,12 +578,7 @@ export default function App() {
       chordSelection.bassQuarterStep
     );
     return { ...chordSelection, notes, label };
-  }, [chordSelection, tuning]);
-
-  const resolvedDegrees = useMemo(
-    () => (scaleId ? resolveScale(scaleId, rootQuarterStep, tuning) : []),
-    [scaleId, rootQuarterStep, tuning]
-  );
+  }, [chordSelection, tuning, resolvedDegrees, rootQuarterStep, tuningVersion]);
 
   const activeScale = useMemo(() => (scaleId ? getScaleById(scaleId) : null), [scaleId]);
   const camelotBridge = useMemo(
@@ -563,7 +588,7 @@ export default function App() {
 
   const compiledMidiEvents = useMemo(
     () => compileProgressionToMidiEvents(bars, tuning, swing),
-    [bars, tuning, swing]
+    [bars, tuning, swing, tuningVersion]
   );
   const effectiveMidiEvents = customMidiEvents ?? compiledMidiEvents;
 
@@ -576,32 +601,47 @@ export default function App() {
 
   // Lookup cent offset for live keyboard/MIDI notes so the Tuning System affects live playing
   const resolveLiveCentOffset = useCallback(
-    (midi: number): number => {
-      if (tuning === '12tet-approx') return 0;
-      const pc = normalizePitchClass12(midi);
-      if (resolvedDegrees.length > 0) {
-        const deg = resolvedDegrees.find((d) => d.pitchClass12 === pc);
-        if (deg) return deg.centOffsetFrom12Tet;
+    (midi: number): number =>
+      getMicrotonalLiveCentOffset(midi, tuning, rootQuarterStep, resolvedDegrees),
+    [tuning, resolvedDegrees, rootQuarterStep, tuningVersion]
+  );
+
+  const applyTuningSystem = useCallback(
+    (id: TuningSystem, openModalIfCustom = true) => {
+      setTuning(id);
+      setShowAllMicroKeys(id !== '12tet-approx');
+      setBars((prev) =>
+        prev.map((b) => ({
+          ...b,
+          chordSymbol: formatChordSymbol(b.rootQuarterStep, b.quality, id, b.bassQuarterStep),
+        }))
+      );
+      setIsTuningMenuOpen(false);
+      setTuningSearchQuery('');
+
+      if (id === 'custom' && openModalIfCustom) {
+        setIsCustomTuningOpen(true);
       }
-      // Subtle acoustic offset for traditional-farhat on free playing, plus exact tonic quarter-tone offset
-      const rootMeta = getQuarterToneMeta(rootQuarterStep);
-      if (Math.abs(rootMeta.centOffsetFrom12Tet) >= 1 && pc === rootMeta.pitchClass12) {
-        return rootMeta.centOffsetFrom12Tet;
+
+      const opt = TUNING_OPTIONS_I18N[lang][id];
+      showToast(
+        isFa
+          ? `سیستم کوک «${opt.label}» فعال شد${id === '12tet-approx' ? '' : ' — کلیدهای ربع‌پرده نمایش داده شد'}`
+          : `Tuning "${opt.label}" active${id === '12tet-approx' ? '' : ' — microtonal keys shown'}`
+      );
+
+      if (autoPlayOnClick && !(id === 'custom' && openModalIfCustom)) {
+        const rootPc = getQuarterToneMeta(rootQuarterStep).pitchClass12;
+        const baseMidi = (chordSelection.octave + 1) * 12 + rootPc;
+        const nextDegrees = scaleId ? resolveScale(scaleId, rootQuarterStep, id) : undefined;
+        [0, 4, 7].forEach((semi, idx) => {
+          const m = baseMidi + semi;
+          const cent = getMicrotonalLiveCentOffset(m, id, rootQuarterStep, nextDegrees);
+          audioEngine.triggerNote(m, cent, instrument, 90, 0.85, idx * 0.22);
+        });
       }
-      if (tuning === 'traditional-farhat') {
-        // Classic Farhat reference adjustments on neutral 3rd/7th (E/B lowered ~35¢ relative to C) when no scale is selected
-        const rel = (pc - rootMeta.pitchClass12 + 12) % 12;
-        if (rel === 4 || rel === 11) return -35;
-        if (rel === 1) return 50;
-      }
-      if (tuning === '24tet-vaziri') {
-        // Quarter-tone Koron feel on relative 2nd/6th when no scale is explicitly active
-        const rel = (pc - rootMeta.pitchClass12 + 12) % 12;
-        if (rel === 3 || rel === 10) return -50;
-      }
-      return 0;
     },
-    [tuning, resolvedDegrees, rootQuarterStep]
+    [lang, isFa, autoPlayOnClick, rootQuarterStep, chordSelection.octave, scaleId, instrument, showToast]
   );
 
   // Unified live note handlers with Scale-Lock quantization & active Tuning System
@@ -862,10 +902,30 @@ export default function App() {
     setIsPlaying(true);
     setPlayingSongId(null);
     // Pass straight unswung events when playing progression so swingRef applies live without double-shifting
-    const eventsForLiveSwing =
+    const rawEventsForLiveSwing =
       customMidiEvents ?? compileProgressionToMidiEvents(bars, tuning, 0);
+    const eventsForLiveSwing =
+      tuning === '12tet-approx'
+        ? rawEventsForLiveSwing
+        : rawEventsForLiveSwing.map((ev) => {
+            if (Math.abs(ev.centOffset) >= 1) return ev;
+            const eff = resolveLiveCentOffset(ev.midi);
+            return Math.abs(eff) >= 1 ? { ...ev, centOffset: eff } : ev;
+          });
     scheduleCycle(eventsForLiveSwing, bars, bpm, instrument);
-  }, [isPlaying, stopPlayback, bars, scheduleCycle, customMidiEvents, tuning, bpm, instrument, showToast, isFa]);
+  }, [
+    isPlaying,
+    stopPlayback,
+    bars,
+    scheduleCycle,
+    customMidiEvents,
+    tuning,
+    bpm,
+    instrument,
+    showToast,
+    isFa,
+    resolveLiveCentOffset,
+  ]);
 
   const handlePreviewSavedSong = (song: SavedSongProject) => {
     stopPlayback();
@@ -1291,7 +1351,7 @@ export default function App() {
             }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
               activeTab === 'theory' || activeTab === 'scales'
-                ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle font-semibold'
                 : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
             }`}
           >
@@ -1354,7 +1414,7 @@ export default function App() {
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
                     isGroupActive || isOpen
-                      ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                      ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle font-semibold'
                       : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
                   }`}
                 >
@@ -1432,7 +1492,7 @@ export default function App() {
             }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
               activeTab === 'tutorial'
-                ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle'
+                ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle font-semibold'
                 : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/8'
             }`}
           >
@@ -1476,21 +1536,42 @@ export default function App() {
               setIsTuningMenuOpen((open) => {
                 const next = !open;
                 if (next) {
-                  setTuningPopoverPos(computeDropdownPos(tuningButtonRef.current, 292, isFa));
+                  setTuningPopoverPos(computeDropdownPos(tuningButtonRef.current, 340, isFa));
                 }
                 return next;
               });
             }}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 hover:border-[#0284C7] dark:hover:border-[#38BDF8] shadow-sm text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap transition-colors duration-100"
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 hover:border-[#0284C7] dark:hover:border-[#38BDF8] shadow-sm text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap transition-colors duration-100 max-w-[230px]"
           >
-            <span className="text-[#0284C7] dark:text-[#38BDF8] font-bold">
+            <span className="text-[#0369A1] dark:text-[#38BDF8] font-bold truncate">
               {TUNING_OPTIONS_I18N[lang][tuning].label}
             </span>
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-600 dark:text-slate-300 transition-transform duration-100 ${
-                isTuningMenuOpen ? 'rotate-180 text-[#DB2777] dark:text-[#EC4899]' : ''
+              className={`w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400 transition-transform duration-100 ${
+                isTuningMenuOpen ? 'rotate-180 text-[#0284C7] dark:text-[#38BDF8]' : ''
               }`}
             />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsCustomTuningOpen(true)}
+            title={isFa ? 'مشاهده و تنظیم کوک روی کلاویه‌های پیانو' : 'Open visual piano tuning lab'}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${
+              tuning === 'custom'
+                ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white shadow-sm'
+                : 'glass-btn text-slate-800 dark:text-slate-200 hover:text-[#0369A1] dark:hover:text-[#38BDF8]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {isFa ? 'کلاویه کوک' : 'Tuning Keys'}
+            </span>
+            {tuning === 'custom' && (
+              <span className="tabular-nums bg-white/20 px-1.5 rounded-md">
+                {getCustomKoronCount(customTuningOffsets)}
+              </span>
+            )}
           </button>
 
           {typeof document !== 'undefined' &&
@@ -1503,7 +1584,7 @@ export default function App() {
                     initial={{ opacity: 0, y: -4, scale: 0.98 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                    transition={{ duration: 0.08 }}
+                    transition={{ duration: 0.1 }}
                     style={{
                       position: 'fixed',
                       top: tuningPopoverPos.top,
@@ -1511,59 +1592,79 @@ export default function App() {
                       width: tuningPopoverPos.width,
                       zIndex: 9999,
                     }}
-                    className="rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-1.5 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.35)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)]"
+                    className="rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-2 shadow-[0_24px_64px_-12px_rgba(15,23,42,0.35)] dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88)] max-h-[70vh] flex flex-col gap-2"
                     dir={isFa ? 'rtl' : 'ltr'}
                   >
-                    {TUNING_IDS.map((id) => {
-                      const opt = TUNING_OPTIONS_I18N[lang][id];
-                      const selected = tuning === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          onClick={() => {
-                            setTuning(id);
-                            setBars((prev) =>
-                              prev.map((b) => ({
-                                ...b,
-                                chordSymbol: formatChordSymbol(
-                                  b.rootQuarterStep,
-                                  b.quality,
-                                  id,
-                                  b.bassQuarterStep
-                                ),
-                              }))
-                            );
-                            setIsTuningMenuOpen(false);
-                          }}
-                          className={`w-full text-start px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-colors duration-75 ${
-                            selected
-                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-bold shadow-sm'
-                              : 'text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold truncate">
-                              {opt.label}
+                    <input
+                      type="text"
+                      value={tuningSearchQuery}
+                      onChange={(e) => setTuningSearchQuery(e.target.value)}
+                      placeholder={isFa ? 'جستجوی کوک (استاندارد، بندری، دشتی، شور، دستی...)' : 'Search tuning (Standard, Bandari, Dashti, Custom...)'}
+                      className="w-full px-3 py-2 rounded-xl text-xs bg-slate-100 dark:bg-black/45 border border-slate-300 dark:border-white/15 text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0EA5E9]"
+                    />
+                    <div className="overflow-y-auto flex-1 space-y-2 pe-0.5">
+                      {TUNING_GROUP_ORDER.map((grp) => {
+                        const q = tuningSearchQuery.trim().toLowerCase();
+                        const items = TUNING_SYSTEM_CATALOG.filter((spec) => {
+                          if (spec.group !== grp) return false;
+                          if (!q) return true;
+                          const faOpt = TUNING_OPTIONS_I18N.fa[spec.id];
+                          const enOpt = TUNING_OPTIONS_I18N.en[spec.id];
+                          return (
+                            faOpt.label.toLowerCase().includes(q) ||
+                            faOpt.detail.toLowerCase().includes(q) ||
+                            enOpt.label.toLowerCase().includes(q) ||
+                            enOpt.detail.toLowerCase().includes(q) ||
+                            spec.id.toLowerCase().includes(q)
+                          );
+                        });
+                        if (items.length === 0) return null;
+                        return (
+                          <div key={grp} className="space-y-1">
+                            <div className="px-2.5 pt-1 text-[10.5px] font-bold text-[#0369A1] dark:text-[#38BDF8]">
+                              {TUNING_GROUP_LABELS_I18N[lang][grp]}
                             </div>
-                            <div
-                              className={`text-[11px] font-medium truncate mt-0.5 ${
-                                selected
-                                  ? 'text-white/85 dark:text-slate-700'
-                                  : 'text-slate-600 dark:text-slate-400'
-                              }`}
-                            >
-                              {opt.detail}
-                            </div>
+                            {items.map((spec) => {
+                              const id = spec.id;
+                              const opt = TUNING_OPTIONS_I18N[lang][id];
+                              const selected = tuning === id;
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={selected}
+                                  onClick={() => applyTuningSystem(id, true)}
+                                  className={`w-full text-start px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors duration-75 ${
+                                    selected
+                                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-bold shadow-sm'
+                                      : 'text-slate-900 dark:text-slate-100 hover:bg-sky-50 dark:hover:bg-white/10'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold truncate">
+                                      {opt.label}
+                                    </div>
+                                    <div
+                                      className={`text-[10.5px] font-medium truncate mt-0.5 ${
+                                        selected
+                                          ? 'text-slate-300 dark:text-slate-600'
+                                          : 'text-slate-600 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {opt.detail}
+                                    </div>
+                                  </div>
+                                  {selected && (
+                                    <Check className="w-4 h-4 text-[#38BDF8] dark:text-[#DB2777] shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })}
                           </div>
-                          {selected && (
-                            <Check className="w-4 h-4 text-[#38BDF8] dark:text-[#DB2777] shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>,
@@ -1586,7 +1687,7 @@ export default function App() {
               }}
               className={`px-3.5 py-1 rounded-lg text-xs font-semibold transition-all duration-100 ${
                 instrument === inst
-                  ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white shadow-sm'
+                  ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white shadow-sm font-bold'
                   : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -1763,7 +1864,7 @@ export default function App() {
       )}
 
       {statusMessage && (
-        <div className="bg-[#38BDF8]/16 border-b border-[#38BDF8]/45 backdrop-blur-md px-6 py-2 text-xs text-[#38BDF8] font-medium">
+        <div className="bg-[#38BDF8]/16 border-b border-[#38BDF8]/45 backdrop-blur-md px-6 py-2 text-xs text-slate-900 dark:text-sky-100 font-semibold">
           {statusMessage}
         </div>
       )}
@@ -1846,16 +1947,47 @@ export default function App() {
         onChangeAutoPlayOnClick={setAutoPlayOnClick}
       />
 
+      {/* Visual Interactive Piano Tuning Lab & Custom Koron Modal */}
+      <CustomTuningModal
+        isOpen={isCustomTuningOpen}
+        activeTuning={tuning}
+        rootQuarterStep={rootQuarterStep}
+        initialOffsets={customTuningOffsets}
+        instrument={instrument}
+        autoPlayOnClick={autoPlayOnClick}
+        onClose={() => setIsCustomTuningOpen(false)}
+        onSelectTuning={(id) => applyTuningSystem(id, false)}
+        onApply={(offsets) => {
+          setCustomTuningOffsets(offsets);
+          setCustomTuningOffsetsState(offsets);
+          setTuning('custom');
+          setShowAllMicroKeys(true);
+          setTuningVersion((v) => v + 1);
+          setBars((prev) =>
+            prev.map((b) => ({
+              ...b,
+              chordSymbol: formatChordSymbol(b.rootQuarterStep, b.quality, 'custom', b.bassQuarterStep),
+            }))
+          );
+          const count = getCustomKoronCount(offsets);
+          showToast(
+            isFa
+              ? `کوک دستی ذخیره شد — ${count} نت با تغییر ربع‌پرده اعمال شد`
+              : `Custom tuning saved — ${count} microtonal notes applied`
+          );
+        }}
+      />
+
       {/* Main Studio Workspace & Interactive Instrument Stage */}
-      <main className="relative z-10 flex-1 max-w-[1560px] w-full mx-auto px-5 py-6 flex flex-col gap-6">
+      <main className="relative z-10 flex-1 max-w-[1520px] w-full mx-auto px-4 md:px-6 py-6 flex flex-col gap-6">
         {(activeTab === 'theory' || activeTab === 'scales') && (
           <div className="flex flex-col gap-6">
-            {/* Clean unified quick-jump bar between Theory and Scales */}
+            {/* Clean unified quick-jump bar between Theory & Scales */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl liquid-glass-subtle">
               <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                 {isFa ? 'صفحه یکپارچه تئوری، آکوردها و گام‌ها' : 'Unified Theory, Chords & Scales'}
               </span>
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex items-center gap-1.5 text-xs flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
@@ -1864,8 +1996,8 @@ export default function App() {
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold transition-all ${
                     activeTab === 'theory'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
-                      : 'bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-white/14'
+                      ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white shadow-sm'
+                      : 'glass-btn text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
@@ -1879,8 +2011,8 @@ export default function App() {
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold transition-all ${
                     activeTab === 'scales'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
-                      : 'bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-white/14'
+                      ? 'bg-gradient-to-r from-[#0EA5E9] to-[#EC4899] text-white shadow-sm'
+                      : 'glass-btn text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />

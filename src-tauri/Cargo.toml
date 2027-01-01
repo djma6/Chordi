@@ -1,6 +1,6 @@
 [package]
 name = "nava-studio"
-version = "0.2.0"
+version = "1.0.1"
 description = "Chordi — Persian & International Music Theory, Live MIDI, and Chord Composition Desktop Studio"
 authors = ["Chordi"]
 edition = "2021"

@@ -465,7 +465,7 @@ export function resolveScale(
     );
 
     const centsFromRoot =
-      tuning === 'traditional-farhat'
+      tuning === 'traditional-farhat' || tuning === 'dashti'
         ? deg.traditionalCents
         : tuning === '12tet-approx'
         ? Math.round(deg.quarterStepsFromRoot / 2) * 100

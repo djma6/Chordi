@@ -511,14 +511,22 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                       ch.quality,
                                       tuning
                                     );
+                                    const isStdMajor = ch.quality === 'maj';
+                                    const isStdMinor = ch.quality === 'min';
+                                    const cardStyle = active
+                                      ? isStdMinor
+                                        ? 'bg-pink-500/18 text-pink-700 dark:text-pink-200 font-semibold border border-[#EC4899]/60'
+                                        : 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold border border-[#0284C7]/35 dark:border-[#38BDF8]/40'
+                                      : isStdMajor
+                                      ? 'bg-sky-50/90 dark:bg-sky-500/12 text-sky-900 dark:text-sky-200 border border-sky-300/70 dark:border-sky-400/35 hover:border-sky-500'
+                                      : isStdMinor
+                                      ? 'bg-pink-50/90 dark:bg-pink-500/12 text-pink-900 dark:text-pink-200 border border-pink-300/70 dark:border-pink-400/35 hover:border-pink-500'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6 border border-transparent';
+
                                     return (
                                       <div
                                         key={ch.quality}
-                                        className={`w-full text-start px-2.5 py-2 rounded-md flex flex-col gap-1.5 transition-all duration-100 ${
-                                          active
-                                            ? 'bg-gradient-to-r from-[#0284C7]/14 to-[#EC4899]/12 dark:from-[#38BDF8]/20 dark:to-[#EC4899]/15 text-[#0284C7] dark:text-[#38BDF8] font-semibold border border-[#0284C7]/35 dark:border-[#38BDF8]/40'
-                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6 border border-transparent'
-                                        }`}
+                                        className={`w-full text-start px-2.5 py-2 rounded-md flex flex-col gap-1.5 transition-all duration-100 ${cardStyle}`}
                                       >
                                         <div className="w-full flex items-center justify-between gap-1.5">
                                           <button
@@ -527,10 +535,22 @@ export const TheoryTreeNav: React.FC<TheoryTreeNavProps> = ({
                                               onSelectChordQuality(ch.quality);
                                               onClose();
                                             }}
-                                            className="flex-1 min-w-0 flex items-center justify-between gap-2 text-start focus:outline-none"
+                                            className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-start focus:outline-none"
                                           >
-                                            <span className="truncate">
-                                              {lang === 'fa' ? ch.persianName : ch.name}
+                                            <span className="inline-flex items-center gap-1.5 min-w-0 truncate font-semibold">
+                                              <span className="truncate">
+                                                {lang === 'fa' ? ch.persianName : ch.name}
+                                              </span>
+                                              {isStdMajor && (
+                                                <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-200/90 text-sky-900 dark:bg-sky-500/30 dark:text-sky-100">
+                                                  {lang === 'fa' ? 'استاندارد · شاد' : 'STD'}
+                                                </span>
+                                              )}
+                                              {isStdMinor && (
+                                                <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-pink-200/90 text-pink-900 dark:bg-pink-500/30 dark:text-pink-100">
+                                                  {lang === 'fa' ? 'استاندارد · ملایم' : 'STD'}
+                                                </span>
+                                              )}
                                             </span>
                                             <span className="font-mono text-[10px] text-slate-700 dark:text-slate-300 shrink-0" dir="ltr">
                                               {chordSymbol}

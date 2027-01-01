@@ -1,4 +1,126 @@
-import type { AccidentalKind, TuningSystem } from './types.ts';
+import type { AccidentalKind, TuningGroup, TuningSystem } from './types.ts';
+
+export interface TuningSystemSpec {
+  id: TuningSystem;
+  group: TuningGroup;
+  /** Relative cent offsets from active root for each semitone interval 0..11 */
+  relativeOffsets?: readonly number[];
+  /** Optional global pitch shift in cents (e.g. Verdi A=432Hz = -31.8¢) */
+  globalShiftCents?: number;
+}
+
+export const CUSTOM_TUNING_STORAGE_KEY = 'chordi_custom_koron_offsets_v1';
+
+/** Maps pitchClass12 (0=C .. 11=B) to cent offset (typically -50 for Koron, -35 half-koron, +50 Sori, 0 natural). */
+let customPitchClassOffsets: Record<number, number> = (() => {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(CUSTOM_TUNING_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const clean: Record<number, number> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            const pc = Number(k);
+            const c = Number(v);
+            if (Number.isInteger(pc) && pc >= 0 && pc <= 11 && Number.isFinite(c) && Math.abs(c) <= 100) {
+              if (Math.abs(c) >= 1) clean[pc] = Math.round(c);
+            }
+          }
+          return clean;
+        }
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }
+  // Friendly starter default: E Koron (-50¢) & B Koron (-50¢) so switching to Custom sounds unmistakably microtonal right away
+  return { 4: -50, 11: -50 };
+})();
+
+export function getCustomTuningOffsets(): Record<number, number> {
+  return { ...customPitchClassOffsets };
+}
+
+export function setCustomTuningOffsets(offsets: Record<number, number>): void {
+  const clean: Record<number, number> = {};
+  for (const [k, v] of Object.entries(offsets)) {
+    const pc = Number(k);
+    const c = Number(v);
+    if (Number.isInteger(pc) && pc >= 0 && pc <= 11 && Number.isFinite(c) && Math.abs(c) >= 1) {
+      clean[pc] = Math.max(-100, Math.min(100, Math.round(c)));
+    }
+  }
+  customPitchClassOffsets = clean;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(CUSTOM_TUNING_STORAGE_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage failures
+    }
+  }
+}
+
+export function getCustomKoronCount(offsets: Record<number, number> = customPitchClassOffsets): number {
+  return Object.values(offsets).filter((v) => Math.abs(v) >= 1).length;
+}
+
+/**
+ * Single source of truth for all 33 supported tuning systems.
+ * Relative arrays give cent deviation from 12-TET for intervals [0,1,2,3,4,5,6,7,8,9,10,11] from the active root.
+ */
+export const TUNING_SYSTEM_CATALOG: readonly TuningSystemSpec[] = [
+  // ── Standard & Historical European ──
+  { id: '12tet-approx', group: 'standard' },
+  { id: '24tet-vaziri', group: 'standard', relativeOffsets: [0, 50, 0, 0, -50, 0, 0, 0, 0, 0, 0, -50] },
+  { id: 'just-intonation', group: 'standard', relativeOffsets: [0, 12, 4, 16, -14, -2, -10, 2, 14, -16, 18, -12] },
+  { id: 'pythagorean', group: 'standard', relativeOffsets: [0, 14, 4, -6, 8, -2, 12, 2, -8, 6, -4, 10] },
+  { id: 'meantone', group: 'standard', relativeOffsets: [0, -24, -7, 10, -14, 3, -21, -3, -27, -10, 7, -17] },
+  { id: 'werckmeister-iii', group: 'standard', relativeOffsets: [0, -10, -8, -6, -10, -2, -12, -4, -8, -12, -4, -8] },
+  { id: 'kirnberger-iii', group: 'standard', relativeOffsets: [0, -10, -7, -6, -14, -2, -10, -3, -8, -10, -4, -12] },
+  { id: 'vallotti', group: 'standard', relativeOffsets: [0, -6, -4, -2, -8, 2, -8, -2, -4, -6, 0, -6] },
+  { id: 'verdi-432', group: 'standard', globalShiftCents: -31.8 },
+
+  // ── Iranian Radif & Regional ──
+  { id: 'traditional-farhat', group: 'iranian', relativeOffsets: [0, 50, 0, 0, -35, 0, 0, 0, 0, 0, 0, -35] },
+  { id: 'bandari', group: 'iranian', relativeOffsets: [0, -50, -50, -40, -50, -2, 0, 2, -50, -45, -15, -45] },
+  { id: 'shur', group: 'iranian', relativeOffsets: [0, -60, -60, -12, -50, -2, 0, 2, -18, -50, -14, -50] },
+  { id: 'dashti', group: 'iranian', relativeOffsets: [0, 0, 0, -10, -50, 0, 0, -60, -15, 0, -12, -50] },
+  { id: 'segah', group: 'iranian', relativeOffsets: [0, 0, -15, -10, -55, -2, 0, 2, -15, -55, -12, -55] },
+  { id: 'chahargah', group: 'iranian', relativeOffsets: [0, -62, -55, 10, -48, -2, 0, 2, -62, 12, -10, -48] },
+  { id: 'homayoun', group: 'iranian', relativeOffsets: [0, -65, -50, 0, 14, -2, 0, 2, -20, -10, -14, -12] },
+  { id: 'esfahan', group: 'iranian', relativeOffsets: [0, 0, 2, -10, -45, -2, 0, 2, -50, -48, -10, 12] },
+  { id: 'mahur', group: 'iranian', relativeOffsets: [0, 0, 4, 0, -12, -2, 0, 2, 0, -14, -6, -8] },
+  { id: 'nava', group: 'iranian', relativeOffsets: [0, -50, -48, -6, -42, -2, 0, 2, -12, -48, -8, -42] },
+  { id: 'kordi', group: 'iranian', relativeOffsets: [0, -45, -15, -12, -42, -2, 0, 2, -16, -20, -12, -42] },
+  { id: 'azeri-mugham', group: 'iranian', relativeOffsets: [0, -52, -45, -8, -42, -2, 0, 2, -52, -12, -8, -40] },
+
+  // ── Arabic, Turkish, Microtonal & World ──
+  { id: 'arabic-rast', group: 'world', relativeOffsets: [0, 0, 4, -50, -50, -2, 0, 2, 0, -12, -50, -50] },
+  { id: 'arabic-bayati', group: 'world', relativeOffsets: [0, -50, -50, -6, -45, -2, 0, 2, -10, -50, -6, -45] },
+  { id: 'arabic-hijaz', group: 'world', relativeOffsets: [0, 14, -15, 0, -18, -2, 0, 2, -16, 12, -10, -14] },
+  { id: 'arabic-saba', group: 'world', relativeOffsets: [0, -50, -50, -6, -10, -12, 0, 2, -18, -12, -8, -48] },
+  { id: 'turkish-53tet', group: 'world', relativeOffsets: [0, -9, 4, -13, -38, -2, 11, 2, -7, 6, -11, -36] },
+  { id: 'indian-shruti', group: 'world', relativeOffsets: [0, -10, 4, -6, -14, -2, -10, 2, -8, -16, 18, -12] },
+  { id: 'gamelan-slendro', group: 'world', relativeOffsets: [0, 40, 40, -60, 0, -20, 20, 20, -40, 60, -40, 20] },
+  { id: 'gamelan-pelog', group: 'world', relativeOffsets: [0, 25, -45, 5, -35, 35, -25, -15, 15, -30, 10, -20] },
+  { id: 'harmonic-series', group: 'world', relativeOffsets: [0, 5, 4, 16, -14, -29, -49, 2, 41, -16, -31, -12] },
+  { id: '19tet', group: 'world', relativeOffsets: [0, 26, -11, 16, -21, 5, -32, -5, 21, -16, 11, -26] },
+  { id: '31tet', group: 'world', relativeOffsets: [0, 16, -7, 10, -13, 3, -19, -3, 13, -10, 7, -16] },
+
+  // ── Custom User Koron Selection ──
+  { id: 'custom', group: 'custom' },
+];
+
+const TUNING_SPEC_MAP: Record<TuningSystem, TuningSystemSpec> = Object.fromEntries(
+  TUNING_SYSTEM_CATALOG.map((spec) => [spec.id, spec])
+) as Record<TuningSystem, TuningSystemSpec>;
+
+export const ALL_TUNING_IDS: TuningSystem[] = TUNING_SYSTEM_CATALOG.map((s) => s.id);
+
+export function getTuningSpec(id: TuningSystem): TuningSystemSpec {
+  return TUNING_SPEC_MAP[id] ?? TUNING_SPEC_MAP['12tet-approx'];
+}
 
 export interface QuarterTonePitchMeta {
   quarterStep24: number;
@@ -115,10 +237,101 @@ export function quarterStepToMidiAndCents(
     return { midi, centOffset };
   }
 
+  if (tuning === 'custom') {
+    const customOff = customPitchClassOffsets[meta.pitchClass12] ?? 0;
+    return { midi: baseMidi, centOffset: customOff };
+  }
+
+  const spec = getTuningSpec(tuning);
+  if (spec.globalShiftCents !== undefined) {
+    return { midi: baseMidi, centOffset: spec.globalShiftCents };
+  }
+
+  if (tuning === 'dashti') {
+    const rootPc = QUARTER_TONE_TABLE[normalizeQuarterStep(rootQuarterStep)].pitchClass12;
+    if (customCentsFromRoot !== undefined) {
+      let dashtiCents = customCentsFromRoot;
+      if (customCentsFromRoot === 700) dashtiCents = 640; // Signature Dashti Koron 5th (Moteghayyer)
+      else if (customCentsFromRoot === 400) dashtiCents = 350; // Neutral 3rd
+      else if (customCentsFromRoot === 1100) dashtiCents = 1050; // Neutral 7th
+      else if (customCentsFromRoot === 300) dashtiCents = 290;
+      else if (customCentsFromRoot === 800) dashtiCents = 785;
+      else if (customCentsFromRoot === 1000) dashtiCents = 988;
+
+      const rootCentsFromC = QUARTER_TONE_TABLE[normalizeQuarterStep(rootQuarterStep)].quarterStep24 * 50;
+      const targetAbsoluteCents = rootCentsFromC + dashtiCents;
+      const baseAbsCents = meta.pitchClass12 * 100;
+      let diff = targetAbsoluteCents - baseAbsCents;
+      while (diff > 600) diff -= 1200;
+      while (diff < -600) diff += 1200;
+      const centOffset = Math.round(diff * 10) / 10;
+      return { midi: baseMidi, centOffset };
+    }
+    if (meta.isQuarterTone) {
+      return { midi: baseMidi, centOffset: meta.centOffsetFrom12Tet };
+    }
+    const rel = (meta.pitchClass12 - rootPc + 12) % 12;
+    const dashtiOffset =
+      rel === 7 ? -60 : rel === 4 || rel === 11 ? -50 : rel === 3 ? -10 : rel === 8 ? -15 : rel === 10 ? -12 : 0;
+    return { midi: baseMidi, centOffset: dashtiOffset };
+  }
+
+  if (tuning !== '24tet-vaziri' && tuning !== 'traditional-farhat' && spec.relativeOffsets) {
+    if (meta.isQuarterTone) {
+      return { midi: baseMidi, centOffset: meta.centOffsetFrom12Tet };
+    }
+    const rootPc = QUARTER_TONE_TABLE[normalizeQuarterStep(rootQuarterStep)].pitchClass12;
+    const rel = (meta.pitchClass12 - rootPc + 12) % 12;
+    return { midi: baseMidi, centOffset: spec.relativeOffsets[rel] ?? 0 };
+  }
+
   return {
     midi: baseMidi,
     centOffset: meta.centOffsetFrom12Tet,
   };
+}
+
+/**
+ * Shared live microtonal cent-offset lookup so switching Tuning System immediately
+ * changes the audible pitch of played notes and chords — even on C Major / free playing.
+ */
+export function getMicrotonalLiveCentOffset(
+  midi: number,
+  tuning: TuningSystem,
+  rootQuarterStep: number,
+  resolvedDegrees?: ReadonlyArray<{ pitchClass12: number; centOffsetFrom12Tet: number }>
+): number {
+  if (tuning === '12tet-approx') return 0;
+  const pc = normalizePitchClass12(midi);
+
+  // Manual Custom Koron mode overrides every note directly by its pitch class (0..11)
+  if (tuning === 'custom') {
+    return customPitchClassOffsets[pc] ?? 0;
+  }
+
+  const spec = getTuningSpec(tuning);
+  if (spec.globalShiftCents !== undefined) {
+    return spec.globalShiftCents;
+  }
+
+  // If the active scale explicitly defines a microtonal offset for this pitch class, honor it first.
+  if (resolvedDegrees && resolvedDegrees.length > 0) {
+    const deg = resolvedDegrees.find((d) => d.pitchClass12 === pc);
+    if (deg && Math.abs(deg.centOffsetFrom12Tet) >= 1) {
+      return deg.centOffsetFrom12Tet;
+    }
+  }
+
+  const rootMeta = getQuarterToneMeta(rootQuarterStep);
+  if (rootMeta.isQuarterTone && pc === rootMeta.pitchClass12) {
+    return rootMeta.centOffsetFrom12Tet;
+  }
+
+  const rel = (pc - rootMeta.pitchClass12 + 12) % 12;
+  if (spec.relativeOffsets) {
+    return spec.relativeOffsets[rel] ?? 0;
+  }
+  return 0;
 }
 
 /**

@@ -2,7 +2,42 @@
  * Core domain types for Chordi's International & Persian Music Theory Engine.
  */
 
-export type TuningSystem = '24tet-vaziri' | 'traditional-farhat' | '12tet-approx';
+export type TuningSystem =
+  | '12tet-approx'
+  | '24tet-vaziri'
+  | 'traditional-farhat'
+  | 'shur'
+  | 'dashti'
+  | 'segah'
+  | 'chahargah'
+  | 'homayoun'
+  | 'esfahan'
+  | 'mahur'
+  | 'nava'
+  | 'bandari'
+  | 'kordi'
+  | 'azeri-mugham'
+  | 'arabic-rast'
+  | 'arabic-bayati'
+  | 'arabic-hijaz'
+  | 'arabic-saba'
+  | 'turkish-53tet'
+  | 'just-intonation'
+  | 'pythagorean'
+  | 'meantone'
+  | 'werckmeister-iii'
+  | 'kirnberger-iii'
+  | 'vallotti'
+  | 'verdi-432'
+  | 'indian-shruti'
+  | 'gamelan-slendro'
+  | 'gamelan-pelog'
+  | 'harmonic-series'
+  | '19tet'
+  | '31tet'
+  | 'custom';
+
+export type TuningGroup = 'standard' | 'iranian' | 'world' | 'custom';
 
 export type ScaleCategory =
   | 'major-minor'

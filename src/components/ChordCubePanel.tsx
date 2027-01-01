@@ -518,16 +518,26 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
                             selectedChordSpec.quality === quality &&
                             selectedChordSpec.inversion === 0 &&
                             selectedChordSpec.bassQuarterStep === undefined;
+                          const isMajor = quality === 'maj';
+                          const isMinor = quality === 'min';
+                          const tileCls = isSelected
+                            ? isMinor
+                              ? 'bg-[#EC4899] text-white border-white shadow-md'
+                              : isMajor
+                              ? 'bg-[#0EA5E9] text-white border-white shadow-md'
+                              : 'bg-gradient-to-br from-[#0EA5E9] to-[#EC4899] text-white border-white shadow-md'
+                            : isMajor
+                            ? 'bg-sky-100 hover:bg-sky-200 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 border-sky-400/80 dark:border-sky-400/50 text-sky-950 dark:text-sky-100'
+                            : isMinor
+                            ? 'bg-pink-100 hover:bg-pink-200 dark:bg-pink-500/20 dark:hover:bg-pink-500/30 border-pink-400/80 dark:border-pink-400/50 text-pink-950 dark:text-pink-100'
+                            : def.isMicrotonal
+                            ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200'
+                            : 'bg-slate-50 hover:bg-sky-50 dark:bg-white/8 dark:hover:bg-[#38BDF8]/20 border-slate-200 dark:border-white/14 text-slate-900 dark:text-slate-100';
+
                           return (
                             <div
                               key={`${face.id}-${quality}`}
-                              className={`relative rounded-xl border transition-all duration-100 ${
-                                isSelected
-                                  ? 'bg-gradient-to-br from-[#0EA5E9] to-[#EC4899] text-white border-white shadow-md'
-                                  : def.isMicrotonal
-                                  ? 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200'
-                                  : 'bg-slate-50 hover:bg-sky-50 dark:bg-white/8 dark:hover:bg-[#38BDF8]/20 border-slate-200 dark:border-white/14 text-slate-900 dark:text-slate-100'
-                              }`}
+                              className={`relative rounded-xl border transition-all duration-100 ${tileCls}`}
                             >
                               <button
                                 type="button"
@@ -539,11 +549,23 @@ export const ChordCubePanel: React.FC<ChordCubePanelProps> = ({
                                   {sym}
                                 </span>
                                 <span
-                                  className={`text-[9px] mt-0.5 truncate max-w-full ${
-                                    isSelected ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'
+                                  className={`text-[9px] mt-0.5 truncate max-w-full font-semibold ${
+                                    isSelected
+                                      ? 'text-white/95'
+                                      : isMajor
+                                      ? 'text-sky-800 dark:text-sky-200'
+                                      : isMinor
+                                      ? 'text-pink-800 dark:text-pink-200'
+                                      : 'text-slate-500 dark:text-slate-400'
                                   }`}
                                 >
-                                  {isFa ? def.persianName : def.name.split(' ')[0]}
+                                  {isFa
+                                    ? isMajor
+                                      ? 'ماژور · شاد'
+                                      : isMinor
+                                      ? 'مینور · ملایم'
+                                      : def.persianName
+                                    : def.name.split(' ')[0]}
                                 </span>
                               </button>
                               {!autoPlayOnClick && (

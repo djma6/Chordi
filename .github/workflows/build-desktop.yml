@@ -1,4 +1,5 @@
 name: Build Windows EXE & Installer
+run-name: Build Chordi Desktop (${{ github.ref_name }} · ${{ github.sha }})
 
 on:
   workflow_dispatch:
@@ -24,6 +25,43 @@ jobs:
         with:
           node-version: 24
 
+      - name: Read & verify app version
+        id: version
+        shell: pwsh
+        run: |
+          $pkgVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $cargoContent = Get-Content -Raw src-tauri/Cargo.toml
+          $cargoMatch = [regex]::Match($cargoContent, '(?m)^version\s*=\s*"([^"]+)"')
+          $cargoVersion = if ($cargoMatch.Success) { $cargoMatch.Groups[1].Value } else { 'unknown' }
+
+          "version=$pkgVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tauri_version=$tauriVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "cargo_version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Write-Host "Chordi Version -> package.json: $pkgVersion | tauri.conf.json: $tauriVersion | Cargo.toml: $cargoVersion"
+
+          if ($pkgVersion -ne $tauriVersion -or $pkgVersion -ne $cargoVersion) {
+            Write-Warning "Version mismatch detected between package.json ($pkgVersion), tauri.conf.json ($tauriVersion), and Cargo.toml ($cargoVersion)!"
+          }
+
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $lines = @(
+            "## Chordi Desktop Build — v$pkgVersion"
+            ""
+            "| Field | Value |"
+            "| --- | --- |"
+            "| **App Version** | <code>v$pkgVersion</code> |"
+            "| **Tauri Config Version** | <code>v$tauriVersion</code> |"
+            "| **Cargo Version** | <code>v$cargoVersion</code> |"
+            "| **Branch / Tag** | <code>${{ github.ref_name }}</code> |"
+            "| **Commit** | <code>$shortSha</code> |"
+            "| **Artifact Name** | <code>Chordi-v$pkgVersion-Windows-Installer</code> |"
+            "| **NSIS Setup File** | <code>Chordi_${pkgVersion}_x64-setup.exe</code> |"
+            "| **MSI Installer File** | <code>Chordi_${pkgVersion}_x64_en-US.msi</code> |"
+          )
+          $lines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -38,13 +76,21 @@ jobs:
       - name: Build frontend bundle
         run: npm run build
 
-      - name: Build Windows EXE (NSIS) & MSI installer
+      - name: Build Windows EXE (NSIS) & MSI installer (v${{ steps.version.outputs.version }})
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 
-      - name: Upload Windows EXE & MSI installers
+      - name: Verify generated setup filenames
+        shell: pwsh
+        run: |
+          Write-Host "Generated NSIS installers:"
+          Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object Name, Length
+          Write-Host "Generated MSI installers:"
+          Get-ChildItem src-tauri/target/release/bundle/msi/*.msi | Select-Object Name, Length
+
+      - name: Upload Windows EXE & MSI installers (v${{ steps.version.outputs.version }})
         uses: actions/upload-artifact@v6
         with:
-          name: Chordi-Windows-Installer
+          name: Chordi-v${{ steps.version.outputs.version }}-Windows-Installer
           if-no-files-found: error
           path: |
             src-tauri/target/release/bundle/nsis/*.exe

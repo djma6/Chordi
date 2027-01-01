@@ -171,23 +171,47 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
                     }${typeof activeChord.bassQuarterStep === 'number' ? ' · /B' : ''}`
                   : `C${activeChord.octave} · ${t.invRoot}`;
 
+                const isMajorChord = ch.quality === 'maj' || ch.quality === 'maj7' || ch.quality === 'maj9';
+                const isMinorChord = ch.quality === 'min' || ch.quality === 'm7' || ch.quality === 'm9';
+                const chordCardStyle = isActive
+                  ? isMinorChord
+                    ? 'bg-pink-500/16 border-[#EC4899] shadow-[0_0_18px_rgba(236,72,153,0.28)]'
+                    : 'bg-[#0EA5E9]/16 border-[#38BDF8] neon-glow-subtle'
+                  : isMajorChord
+                  ? 'bg-sky-50/70 dark:bg-sky-500/[0.08] border-sky-300/70 dark:border-sky-400/35 hover:border-sky-500'
+                  : isMinorChord
+                  ? 'bg-pink-50/70 dark:bg-pink-500/[0.08] border-pink-300/70 dark:border-pink-400/35 hover:border-pink-500'
+                  : 'bg-white/4 border-white/10 hover:border-white/25';
+
+                const chordQualityBadge = isMajorChord ? (
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-500/25 dark:text-sky-200 border border-sky-300/70 dark:border-sky-400/40 shrink-0">
+                    {lang === 'fa' ? 'ماژور' : 'MAJ'}
+                  </span>
+                ) : isMinorChord ? (
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-pink-100 text-pink-800 dark:bg-pink-500/25 dark:text-pink-200 border border-pink-300/70 dark:border-pink-400/40 shrink-0">
+                    {lang === 'fa' ? 'مینور' : 'MIN'}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200 shrink-0">
+                    {ch.quality}
+                  </span>
+                );
+
                 return (
                   <div
                     key={ch.id}
-                    className={`rounded-xl border p-3 flex flex-col justify-between transition-all ${
-                      isActive
-                        ? 'bg-[#0EA5E9]/15 border-[#38BDF8] neon-glow-subtle'
-                        : 'bg-white/4 border-white/10 hover:border-white/25'
-                    }`}
+                    className={`rounded-xl border p-3 flex flex-col justify-between transition-all ${chordCardStyle}`}
                   >
                     <button
                       type="button"
                       onClick={() => handleAuditionHarmonized(ch)}
                       className="text-start w-full focus:outline-none"
                     >
-                      <div className="flex items-baseline justify-between gap-1">
-                        <span className="text-xs font-mono text-slate-400" dir="ltr">{ch.romanNumeral}</span>
-                        <span className="text-[11px] text-slate-500 truncate">{ch.harmonicFunction}</span>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400" dir="ltr">
+                          {ch.romanNumeral}
+                        </span>
+                        {chordQualityBadge}
                       </div>
                       <div className="mt-1.5 flex items-center justify-between gap-1.5">
                         <div className="text-base font-key font-semibold text-slate-100 truncate" dir="ltr">
@@ -290,13 +314,52 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
                   activeChord.bassQuarterStep
                 )
               }
-              className="bg-black/45 border border-white/15 text-slate-100 text-xs rounded-lg px-2.5 py-2"
+              className="bg-black/45 border border-white/15 text-slate-100 text-xs font-semibold rounded-lg px-2.5 py-2"
             >
-              {ALL_CHORD_DEFINITIONS.map((def) => (
-                <option key={def.quality} value={def.quality}>
-                  {def.name} ({def.symbolSuffix || 'maj'})
-                </option>
-              ))}
+              <optgroup label={lang === 'fa' ? 'آکوردهای استاندارد (پیشنهادی برای مبتدی‌ها)' : 'Standard Chords (Major & Minor)'}>
+                {ALL_CHORD_DEFINITIONS.filter((d) => d.quality === 'maj' || d.quality === 'min').map((def) => (
+                  <option key={def.quality} value={def.quality}>
+                    {lang === 'fa'
+                      ? `${def.persianName} (${def.quality === 'maj' ? 'شاد و روشن · Major' : 'ملایم و غمگین · Minor'})`
+                      : `${def.name} (${def.quality === 'maj' ? 'Bright' : 'Soft'})`}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={lang === 'fa' ? 'سه‌صدایی‌های دیگر (کاسته، افزوده، معلق)' : 'Other Triads & Suspended'}>
+                {ALL_CHORD_DEFINITIONS.filter((d) => d.category === 'triads' && d.quality !== 'maj' && d.quality !== 'min').map((def) => (
+                  <option key={def.quality} value={def.quality}>
+                    {lang === 'fa' ? `${def.persianName} (${def.symbolSuffix})` : `${def.name} (${def.symbolSuffix})`}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={lang === 'fa' ? 'آکوردهای هفتم (7th)' : '7th Chords'}>
+                {ALL_CHORD_DEFINITIONS.filter((d) => d.category === 'seventh').map((def) => (
+                  <option key={def.quality} value={def.quality}>
+                    {lang === 'fa' ? `${def.persianName} (${def.symbolSuffix})` : `${def.name} (${def.symbolSuffix})`}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={lang === 'fa' ? 'آکوردهای گسترده (9th / 11th / 13th)' : 'Extended Chords'}>
+                {ALL_CHORD_DEFINITIONS.filter((d) => d.category === 'ninth-extended').map((def) => (
+                  <option key={def.quality} value={def.quality}>
+                    {lang === 'fa' ? `${def.persianName} (${def.symbolSuffix})` : `${def.name} (${def.symbolSuffix})`}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={lang === 'fa' ? 'آلترد و جاز' : 'Altered & Jazz'}>
+                {ALL_CHORD_DEFINITIONS.filter((d) => d.category === 'altered').map((def) => (
+                  <option key={def.quality} value={def.quality}>
+                    {lang === 'fa' ? `${def.persianName} (${def.symbolSuffix})` : `${def.name} (${def.symbolSuffix})`}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={lang === 'fa' ? 'ایرانی و ربع‌پرده‌ای' : 'Persian & Microtonal'}>
+                {ALL_CHORD_DEFINITIONS.filter((d) => d.category === 'persian-microtonal').map((def) => (
+                  <option key={def.quality} value={def.quality}>
+                    {lang === 'fa' ? `${def.persianName} (${def.symbolSuffix})` : `${def.name} (${def.symbolSuffix})`}
+                  </option>
+                ))}
+              </optgroup>
             </select>
             <button
               type="button"
@@ -323,6 +386,98 @@ export const TheoryExplorer: React.FC<TheoryExplorerProps> = ({
               {t.addToProgression}
             </button>
           </div>
+        </div>
+
+        {/* Beginner-Friendly Quick Standard Chord Buttons */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            {lang === 'fa' ? 'انتخاب سریع استاندارد:' : 'Standard quick pick:'}
+          </span>
+          {(
+            [
+              {
+                q: 'maj' as ChordQuality,
+                fa: 'ماژور (شاد و روشن)',
+                en: 'Major (Bright)',
+                activeCls: 'bg-[#0EA5E9] text-white border-[#0EA5E9] shadow-[0_0_16px_rgba(14,165,233,0.45)]',
+                idleCls: 'bg-sky-50 text-sky-900 border-sky-300 dark:bg-sky-500/15 dark:text-sky-200 dark:border-sky-400/40 hover:border-sky-400',
+              },
+              {
+                q: 'min' as ChordQuality,
+                fa: 'مینور (ملایم و غمگین)',
+                en: 'Minor (Soft)',
+                activeCls: 'bg-[#EC4899] text-white border-[#EC4899] shadow-[0_0_16px_rgba(236,72,153,0.45)]',
+                idleCls: 'bg-pink-50 text-pink-900 border-pink-300 dark:bg-pink-500/15 dark:text-pink-200 dark:border-pink-400/40 hover:border-pink-400',
+              },
+              {
+                q: 'sus2' as ChordQuality,
+                fa: 'معلق ۲ (sus2)',
+                en: 'sus2',
+                activeCls: 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 border-transparent',
+                idleCls: 'bg-white/60 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/12',
+              },
+              {
+                q: 'sus4' as ChordQuality,
+                fa: 'معلق ۴ (sus4)',
+                en: 'sus4',
+                activeCls: 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 border-transparent',
+                idleCls: 'bg-white/60 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/12',
+              },
+              {
+                q: 'dim' as ChordQuality,
+                fa: 'کاسته (dim)',
+                en: 'dim',
+                activeCls: 'bg-amber-600 text-white border-amber-500',
+                idleCls: 'bg-white/60 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/12',
+              },
+              {
+                q: 'maj7' as ChordQuality,
+                fa: 'ماژور ۷',
+                en: 'maj7',
+                activeCls: 'bg-sky-700 text-white border-sky-500',
+                idleCls: 'bg-white/60 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/12',
+              },
+              {
+                q: 'm7' as ChordQuality,
+                fa: 'مینور ۷',
+                en: 'm7',
+                activeCls: 'bg-pink-700 text-white border-pink-500',
+                idleCls: 'bg-white/60 dark:bg-white/6 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/12',
+              },
+            ] as const
+          ).map((item) => {
+            const isSel = activeChord.quality === item.q;
+            return (
+              <button
+                key={item.q}
+                type="button"
+                onClick={() => {
+                  onSelectCustomChord(
+                    activeChord.rootQuarterStep,
+                    item.q,
+                    activeChord.inversion,
+                    activeChord.bassQuarterStep
+                  );
+                  if (autoPlayOnClick) {
+                    const voiced = buildChordVoicing(
+                      activeChord.rootQuarterStep,
+                      item.q,
+                      tuning,
+                      activeChord.octave,
+                      activeChord.inversion,
+                      activeChord.bassQuarterStep
+                    );
+                    audioEngine.playChord(voiced, instrument, 96, 1.3);
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                  isSel ? item.activeCls : item.idleCls
+                }`}
+              >
+                {lang === 'fa' ? item.fa : item.en}
+              </button>
+            );
+          })}
         </div>
 
         <div className="mt-3 pt-3 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
