@@ -16,6 +16,8 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      CHORDI_TARGET: desktop
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -56,6 +58,7 @@ jobs:
             "| **Cargo Version** | <code>v$cargoVersion</code> |"
             "| **Branch / Tag** | <code>${{ github.ref_name }}</code> |"
             "| **Commit** | <code>$shortSha</code> |"
+            "| **Desktop Target** | <code>CHORDI_TARGET=desktop (self-destroying SW)</code> |"
             "| **Artifact Name** | <code>Chordi-v$pkgVersion-Windows-Installer</code> |"
             "| **NSIS Setup File** | <code>Chordi_${pkgVersion}_x64-setup.exe</code> |"
             "| **MSI Installer File** | <code>Chordi_${pkgVersion}_x64_en-US.msi</code> |"
@@ -69,12 +72,44 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
+          cache-on-failure: false
 
       - name: Install frontend dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build frontend bundle
-        run: npm run build
+      - name: Build fresh frontend bundle & verify assets
+        shell: pwsh
+        run: |
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+          npm run build
+          if (-not (Test-Path dist/index.html)) { throw "dist/index.html was not generated!" }
+          $jsFiles = Get-ChildItem dist/assets/*.js | Select-Object -ExpandProperty Name
+          Write-Host "Built JS bundles: $($jsFiles -join ', ')"
+          $swContent = if (Test-Path dist/sw.js) { Get-Content -Raw dist/sw.js } else { "" }
+          $hasUnregister = $swContent -match "unregister"
+          Write-Host "dist/sw.js self-destroying check (contains unregister): $hasUnregister"
+          if (-not $hasUnregister) {
+            Write-Warning "dist/sw.js does not contain 'unregister' — old WebView2 Service Worker may cache previous UI!"
+          }
+          $allJs = ($jsFiles | ForEach-Object { Get-Content -Raw "dist/assets/$_" }) -join "`n"
+          $hasVersion = $allJs -match [regex]::Escape("${{ steps.version.outputs.version }}")
+          Write-Host "Bundle contains version ${{ steps.version.outputs.version }}: $hasVersion"
+          $summaryLines = @(
+            ""
+            "### Frontend Bundle Check"
+            "- **JS Bundles**: <code>$($jsFiles -join ', ')</code>"
+            "- **Self-destroying SW**: <code>$hasUnregister</code>"
+            "- **Version in bundle**: <code>$hasVersion</code>"
+          )
+          $summaryLines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Force fresh Chordi Rust crate compilation (avoid stale embedded dist)
+        shell: pwsh
+        run: |
+          if (Test-Path src-tauri/target/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/release/bundle }
+          if (Test-Path src-tauri/target/release) {
+            cargo clean --manifest-path src-tauri/Cargo.toml --release -p chordi
+          }
 
       - name: Build Windows EXE (NSIS) & MSI installer (v${{ steps.version.outputs.version }})
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi

@@ -1,4 +1,4 @@
-# Nava Studio — Architecture & Engineering Blueprint
+# Chordi (کوردی) — Architecture & Engineering Blueprint
 
 Cross-platform desktop application for **Persian Music Theory, Microtonal Harmony, and Chord Composition** built with **React 19 + TypeScript + Vite** on the frontend and **Tauri 2 (Rust)** on the native desktop layer.
 
@@ -21,7 +21,7 @@ Cross-platform desktop application for **Persian Music Theory, Microtonal Harmon
 ## 2. System Architecture & Module Map
 
 ```
-nava-studio/
+chordi/
 ├── ARCHITECTURE.md                 # System blueprint & roadmap
 ├── package.json                    # Frontend dependencies & scripts (dev, build, tauri)
 ├── index.html                      # Entry HTML + typography
@@ -60,7 +60,7 @@ nava-studio/
         ├── main.rs                 # Desktop binary entrypoint (windows_subsystem = "windows")
         ├── lib.rs                  # Tauri command registry & plugin setup
         ├── midi.rs                 # Cross-platform MIDI port listing & real-time MIDI out via midir
-        └── project_store.rs        # Offline .mid & .nava.json native file export/import helpers
+        └── project_store.rs        # Offline .mid & .chordi.json native file export/import helpers
 ```
 
 ---

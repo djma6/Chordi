@@ -1,5 +1,5 @@
 [package]
-name = "nava-studio"
+name = "chordi"
 version = "1.0.1"
 description = "Chordi — Persian & International Music Theory, Live MIDI, and Chord Composition Desktop Studio"
 authors = ["Chordi"]
@@ -7,7 +7,7 @@ edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "nava_studio_lib"
+name = "chordi_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

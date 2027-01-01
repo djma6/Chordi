@@ -11,7 +11,7 @@ import type {
 
 export type AppLanguage = 'fa' | 'en';
 
-const LANG_STORAGE_KEY = 'nava_studio_lang_v1';
+const LANG_STORAGE_KEY = 'chordi_lang_v1';
 
 export const MOOD_LABELS_FA: Record<MoodTag, string> = {
   Happy: 'شاد',

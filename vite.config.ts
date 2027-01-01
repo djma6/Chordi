@@ -10,15 +10,21 @@ export default defineConfig(() => {
     fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')
   ) as {version?: string};
   const appVersion = pkg.version || '1.0.1';
+  const isDesktopBuild =
+    process.env.CHORDI_TARGET === 'desktop' || Boolean(process.env.TAURI_ENV_PLATFORM);
 
   return {
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
     },
+    build: {
+      emptyOutDir: true,
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
+        selfDestroying: isDesktopBuild,
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',

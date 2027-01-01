@@ -35,7 +35,7 @@ pub fn write_temp_midi_for_daw(filename: String, bytes: Vec<u8>) -> Result<Strin
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
         .collect();
     let mut dir = std::env::temp_dir();
-    dir.push("nava-studio-daw-export");
+    dir.push("chordi-daw-export");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     dir.push(sanitized);
     fs::write(&dir, &bytes).map_err(|e| e.to_string())?;
