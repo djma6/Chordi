@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Circle,
   Download,
+  Keyboard,
   Magnet,
   Music2,
   Pause,
   Play,
   Plug,
+  Redo2,
   RefreshCw,
   Repeat,
   Sliders,
@@ -200,9 +202,13 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   const [activeNoteIds, setActiveNoteIds] = useState<Set<string>>(new Set());
   const [liveHeldNotes, setLiveHeldNotes] = useState<RecordingNoteHold[]>([]);
 
-  // Undo History, Zoom, Length (bars), and Resizable Window/Velocity Heights
+  // Undo / Redo History, Shortcuts Popover, Zoom, Length (bars), and Resizable Window/Velocity Heights
   const [undoStack, setUndoStack] = useState<MidiNoteEvent[][]>([]);
   const undoStackRef = useRef<MidiNoteEvent[][]>([]);
+  const [redoStack, setRedoStack] = useState<MidiNoteEvent[][]>([]);
+  const redoStackRef = useRef<MidiNoteEvent[][]>([]);
+  const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
+  const shortcutsContainerRef = useRef<HTMLDivElement | null>(null);
   const [zoomX, setZoomX] = useState<number>(1); // 0.35 .. 3.0
   const [rowHeight, setRowHeight] = useState<number>(22); // 14 .. 36
   const [rollBarsLength, setRollBarsLength] = useState<number>(4); // user-configurable MIDI length in bars (1..512)
@@ -218,17 +224,52 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
       undoStackRef.current = next;
       return next;
     });
+    redoStackRef.current = [];
+    setRedoStack([]);
   }, []);
 
   const handleUndo = useCallback(() => {
     const stack = undoStackRef.current;
     if (stack.length === 0) return;
     const prevSnapshot = stack[stack.length - 1];
-    const nextStack = stack.slice(0, -1);
-    undoStackRef.current = nextStack;
-    setUndoStack(nextStack);
+    const nextUndo = stack.slice(0, -1);
+    const currentSnapshot = eventsRef.current.map((n) => ({ ...n }));
+    undoStackRef.current = nextUndo;
+    setUndoStack(nextUndo);
+    setRedoStack((prev) => {
+      const nextRedo = [...prev.slice(-39), currentSnapshot];
+      redoStackRef.current = nextRedo;
+      return nextRedo;
+    });
     onUpdateEvents(prevSnapshot);
   }, [onUpdateEvents]);
+
+  const handleRedo = useCallback(() => {
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const nextSnapshot = stack[stack.length - 1];
+    const nextRedo = stack.slice(0, -1);
+    const currentSnapshot = eventsRef.current.map((n) => ({ ...n }));
+    redoStackRef.current = nextRedo;
+    setRedoStack(nextRedo);
+    setUndoStack((prev) => {
+      const nextUndo = [...prev.slice(-39), currentSnapshot];
+      undoStackRef.current = nextUndo;
+      return nextUndo;
+    });
+    onUpdateEvents(nextSnapshot);
+  }, [onUpdateEvents]);
+
+  useEffect(() => {
+    if (!showShortcutsHelp) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (shortcutsContainerRef.current && !shortcutsContainerRef.current.contains(e.target as Node)) {
+        setShowShortcutsHelp(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [showShortcutsHelp]);
 
   // Global pointer drag listeners for resizing Piano Roll viewport and Velocity lane
   useEffect(() => {
@@ -563,7 +604,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     [events, selectedIds]
   );
 
-  // Keyboard shortcuts: Delete/Backspace deletes all selected notes; Escape clears selection
+  // Keyboard shortcuts: Ctrl+Z Undo, Ctrl+Shift+Z / Ctrl+Y Redo (Persian-layout safe via e.code), Delete/Backspace, Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -576,9 +617,23 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      const key = e.key.toLowerCase();
+      const isMod = e.ctrlKey || e.metaKey;
+      const isZ = key === 'z' || e.code === 'KeyZ';
+      const isY = key === 'y' || e.code === 'KeyY';
+
+      if (isMod && !e.altKey && isZ) {
         e.preventDefault();
-        handleUndo();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if (isMod && !e.altKey && !e.shiftKey && isY) {
+        e.preventDefault();
+        handleRedo();
         return;
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
@@ -588,13 +643,14 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
         onUpdateEvents(filtered);
         setSelectedIds(new Set());
       } else if (e.key === 'Escape') {
-        if (chordMenu) setChordMenu(null);
+        if (showShortcutsHelp) setShowShortcutsHelp(false);
+        else if (chordMenu) setChordMenu(null);
         else if (selectedIds.size > 0) setSelectedIds(new Set());
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedIds, chordMenu, onUpdateEvents, handleUndo, pushUndoSnapshot]);
+  }, [selectedIds, chordMenu, showShortcutsHelp, onUpdateEvents, handleUndo, handleRedo, pushUndoSnapshot]);
 
   const midiBinarySummary = useMemo(() => {
     const bytes = encodeMidiFile({ events, bpm: rollBpm, timeSignature, microtonalMode });
@@ -823,6 +879,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
         channel: 0,
         noteLabel: formatMidiPitch(h.midi, 0),
       }));
+      pushUndoSnapshot();
       const merged = [...eventsRef.current, ...finalized].sort(
         (a, b) => a.startTick - b.startTick || a.midi - b.midi
       );
@@ -833,7 +890,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
     setLiveHeldNotes([]);
     setRollRecording(false);
     recordingRef.current = false;
-  }, [onUpdateEvents]);
+  }, [onUpdateEvents, pushUndoSnapshot]);
 
   const stopRoll = useCallback(() => {
     stopRaf();
@@ -986,6 +1043,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
           channel: 0,
           noteLabel: formatMidiPitch(hold.midi, 0),
         };
+        pushUndoSnapshot();
         const nextEvents = [...eventsRef.current, finished].sort(
           (a, b) => a.startTick - b.startTick || a.midi - b.midi
         );
@@ -994,7 +1052,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
       }
     });
     return unsub;
-  }, [onUpdateEvents]);
+  }, [onUpdateEvents, pushUndoSnapshot]);
 
   const handleTogglePlay = useCallback(() => {
     if (rollRecording) {
@@ -1022,6 +1080,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
       return;
     }
     if (!overdubEnabled) {
+      if (eventsRef.current.length > 0) pushUndoSnapshot();
       eventsRef.current = [];
       onUpdateEvents([]);
       setPlayheadTick(0);
@@ -1063,6 +1122,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
   const handlePatchSelected = (patch: Partial<MidiNoteEvent>) => {
     const targets = selectedIds.size > 0 ? selectedIds : selectedNote ? new Set([selectedNote.id]) : new Set<string>();
     if (targets.size === 0) return;
+    pushUndoSnapshot();
     onUpdateEvents(
       events.map((e) => {
         if (!targets.has(e.id)) return e;
@@ -1075,6 +1135,7 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
 
   const handleShiftPitchSelected = (delta: number) => {
     if (selectedIds.size === 0) return;
+    pushUndoSnapshot();
     onUpdateEvents(
       events.map((e) => {
         if (!selectedIds.has(e.id)) return e;
@@ -1429,16 +1490,88 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
       <section className="xl:col-span-8 liquid-glass rounded-2xl p-5 flex flex-col gap-3.5">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-white/10">
-          <div>
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {t.pianoRollTitle}
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              {isFa
-                ? 'کلیک راست روی نت = حذف · Shift + کلیک راست = ۴ آکورد هوشمند · کلیک وسط موس یا Space+درگ = جابه‌جایی · Ctrl/Alt/Shift + اسکرول = زوم و حرکت.'
-                : 'Right-click note = delete · Shift + right-click = 4 AI chords · Middle-drag or Space+drag = pan · Ctrl/Alt/Shift + wheel = zoom & scroll.'}
-            </p>
+            <div ref={shortcutsContainerRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={showShortcutsHelp}
+                aria-haspopup="dialog"
+                onClick={() => setShowShortcutsHelp((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all ${
+                  showShortcutsHelp
+                    ? 'bg-gradient-to-r from-[#0EA5E9]/20 to-[#EC4899]/18 border-[#0284C7]/55 dark:border-[#38BDF8]/55 text-[#0369A1] dark:text-[#38BDF8]'
+                    : 'bg-slate-100/90 dark:bg-white/6 border-slate-300 dark:border-white/14 text-slate-700 dark:text-slate-300 hover:border-[#0284C7]/45 dark:hover:border-[#38BDF8]/45 hover:text-[#0369A1] dark:hover:text-[#38BDF8]'
+                }`}
+              >
+                <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                <span>{isFa ? 'راهنمای شورتکات‌ها' : 'Shortcuts'}</span>
+              </button>
+
+              {showShortcutsHelp && (
+                <div
+                  role="dialog"
+                  aria-label={isFa ? 'راهنمای شورتکات‌های پیانو رول' : 'Piano Roll Shortcuts Guide'}
+                  dir={isFa ? 'rtl' : 'ltr'}
+                  className={`absolute top-full mt-2 z-50 w-[310px] sm:w-[340px] rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.35)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)] p-3.5 space-y-2.5 text-xs ${
+                    isFa ? 'right-0' : 'left-0'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-white/12">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100">
+                      <Keyboard className="w-4 h-4 text-[#0284C7] dark:text-[#38BDF8]" />
+                      <span>{isFa ? 'شورتکات‌های استودیو و پیانو رول' : 'Studio & Piano Roll Shortcuts'}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowShortcutsHelp(false)}
+                      className="p-1 rounded-lg hover:bg-slate-200/80 dark:hover:bg-white/10 text-slate-600 dark:text-slate-400"
+                      aria-label={isFa ? 'بستن' : 'Close'}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 text-[11px]">
+                    {(
+                      [
+                        { keys: 'Ctrl + Z', fa: 'بازگردانی آخرین تغییر (Undo)', en: 'Undo last edit' },
+                        { keys: 'Ctrl + Shift + Z', fa: 'انجام مجدد تغییر (Redo)', en: 'Redo undone edit' },
+                        { keys: 'Ctrl + Y', fa: 'جایگزین Redo', en: 'Alternate Redo' },
+                        { keys: 'Space', fa: 'پخش / مکث استودیو', en: 'Play / Pause Studio' },
+                        { keys: 'Delete / Backspace', fa: 'حذف نت‌های انتخاب‌شده', en: 'Delete selected notes' },
+                        { keys: isFa ? 'کلیک راست روی نت' : 'Right-click note', fa: 'حذف سریع نت', en: 'Quick delete note' },
+                        { keys: isFa ? 'Shift + کلیک راست' : 'Shift + Right-click', fa: 'پیشنهاد ۴ آکورد هوشمند', en: '4 Smart AI chords' },
+                        { keys: isFa ? 'Space + درگ / کلیک وسط' : 'Space + Drag / Mid', fa: 'جابه‌جایی صفحه پیانو رول', en: 'Pan Piano Roll grid' },
+                        { keys: 'Ctrl + Wheel', fa: 'زوم افقی زمان', en: 'Zoom timeline horizontally' },
+                        { keys: 'Alt + Wheel', fa: 'زوم عمودی ارتفاع نت‌ها', en: 'Zoom note row height' },
+                        { keys: 'Shift + Wheel', fa: 'اسکرول افقی', en: 'Horizontal scroll' },
+                        { keys: 'Esc', fa: 'لغو انتخاب و بستن منوها', en: 'Clear selection & close menus' },
+                      ] as const
+                    ).map((item) => (
+                      <div
+                        key={item.keys}
+                        className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/8"
+                      >
+                        <span className="text-slate-700 dark:text-slate-300 leading-snug">
+                          {isFa ? item.fa : item.en}
+                        </span>
+                        <kbd
+                          dir="ltr"
+                          className="shrink-0 px-1.5 py-0.5 rounded bg-white dark:bg-black/60 border border-slate-300 dark:border-white/18 font-mono text-[10px] font-bold text-[#0369A1] dark:text-[#38BDF8]"
+                        >
+                          {item.keys}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
             {selectedCount > 1 && (
               <button
@@ -1453,11 +1586,21 @@ export const MidiEditorPanel: React.FC<MidiEditorPanelProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={undoStack.length === 0}
-              title={isFa ? 'برگرداندن آخرین تغییر' : 'Undo (Ctrl+Z)'}
+              title={isFa ? 'بازگردانی آخرین تغییر (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
               className="glass-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium disabled:opacity-40"
             >
               <Undo2 className="w-3.5 h-3.5" />
               <span>{isFa ? 'بازگردانی' : 'Undo'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title={isFa ? 'انجام مجدد تغییر (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z / Ctrl+Y)'}
+              className="glass-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium disabled:opacity-40"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span>{isFa ? 'تکرار' : 'Redo'}</span>
             </button>
             <button
               type="button"

@@ -33,6 +33,23 @@ export interface AudioOutputDevice {
   label: string;
 }
 
+export interface AsioDriverInfo {
+  id: string;
+  name: string;
+  clsid: string;
+  description: string;
+  registryRoot: string;
+}
+
+export interface AsioSelectionResult {
+  driverId: string;
+  driverName: string;
+  bufferSize: number;
+  sampleRate: number;
+  nativeHostActive: boolean;
+  note: string;
+}
+
 export interface RuntimeEnvironment {
   isTauri: boolean;
   os: 'windows' | 'macos' | 'linux' | 'web';
@@ -226,6 +243,85 @@ export async function listAudioOutputDevices(): Promise<AudioOutputDevice[]> {
     }));
   } catch {
     return [{ deviceId: 'default', label: 'System Default Audio Output' }];
+  }
+}
+
+export async function listAsioDrivers(): Promise<AsioDriverInfo[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const raw = await tauriInvoke<
+      Array<{
+        id: string;
+        name: string;
+        clsid: string;
+        description: string;
+        registry_root: string;
+      }>
+    >('list_asio_drivers');
+    return raw.map((d) => ({
+      id: d.id,
+      name: d.name,
+      clsid: d.clsid,
+      description: d.description,
+      registryRoot: d.registry_root,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function selectAsioDriver(
+  driverId: string,
+  driverName: string,
+  bufferSize: 64 | 128 | 256 | 512 | 1024,
+  sampleRate: 44100 | 48000 | 96000
+): Promise<AsioSelectionResult | null> {
+  if (!isTauriRuntime()) return null;
+  const raw = await tauriInvoke<{
+    driver_id: string;
+    driver_name: string;
+    buffer_size: number;
+    sample_rate: number;
+    native_host_active: boolean;
+    note: string;
+  }>('select_asio_driver', {
+    driverId,
+    driverName,
+    bufferSize,
+    sampleRate,
+  });
+  return {
+    driverId: raw.driver_id,
+    driverName: raw.driver_name,
+    bufferSize: raw.buffer_size,
+    sampleRate: raw.sample_rate,
+    nativeHostActive: raw.native_host_active,
+    note: raw.note,
+  };
+}
+
+export async function getSelectedAsioDriver(): Promise<AsioSelectionResult | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const raw = await tauriInvoke<{
+      driver_id: string;
+      driver_name: string;
+      buffer_size: number;
+      sample_rate: number;
+      native_host_active: boolean;
+      note: string;
+    } | null>('get_selected_asio_driver');
+    if (!raw) return null;
+    return {
+      driverId: raw.driver_id,
+      driverName: raw.driver_name,
+      bufferSize: raw.buffer_size,
+      sampleRate: raw.sample_rate,
+      nativeHostActive: raw.native_host_active,
+      note: raw.note,
+    };
+  } catch {
+    return null;
   }
 }
 

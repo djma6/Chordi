@@ -103,6 +103,8 @@ import { ChordCubePanel } from './components/ChordCubePanel.tsx';
 import { PreviewInstrumentProvider } from './components/CompactChordKeyboard.tsx';
 import { OfflineIndicator } from './components/PWAInstallButton.tsx';
 import { CustomTuningModal } from './components/CustomTuningModal.tsx';
+import { UserGuideModal } from './components/UserGuideModal.tsx';
+import { APP_VERSION_LABEL } from './version.ts';
 import { TUNING_GROUP_LABELS_I18N, TUNING_OPTIONS_I18N, useLanguage } from './i18n/translations.tsx';
 
 type WorkspaceTab = 'theory' | 'scales' | 'cube' | 'camelot' | 'progression' | 'library' | 'live' | 'midi' | 'analyze' | 'tutorial';
@@ -166,8 +168,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('theory');
   const [showTreeDrawer, setShowTreeDrawer] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [isUserGuideOpen, setIsUserGuideOpen] = useState<boolean>(false);
   const [isTuningMenuOpen, setIsTuningMenuOpen] = useState<boolean>(false);
-  const [openNavGroup, setOpenNavGroup] = useState<'harmony' | 'compose' | 'practice' | null>(null);
+  const [openNavGroup, setOpenNavGroup] = useState<'harmony' | 'compose' | 'practice' | 'settings' | null>(null);
   const [tuningPopoverPos, setTuningPopoverPos] = useState<{ top: number; left: number; width: number }>({
     top: 0,
     left: 0,
@@ -331,10 +334,11 @@ export default function App() {
   const tuningButtonRef = useRef<HTMLButtonElement | null>(null);
   const tuningPopoverRef = useRef<HTMLDivElement | null>(null);
   const headerNavRef = useRef<HTMLElement | null>(null);
-  const navButtonRefs = useRef<Record<'harmony' | 'compose' | 'practice', HTMLButtonElement | null>>({
+  const navButtonRefs = useRef<Record<'harmony' | 'compose' | 'practice' | 'settings', HTMLButtonElement | null>>({
     harmony: null,
     compose: null,
     practice: null,
+    settings: null,
   });
   const navPopoverRef = useRef<HTMLDivElement | null>(null);
   const scalesSectionRef = useRef<HTMLDivElement | null>(null);
@@ -505,7 +509,7 @@ export default function App() {
     if (!openNavGroup) return;
     const update = () => {
       const btn = navButtonRefs.current[openNavGroup];
-      setNavPopoverPos(computeDropdownPos(btn, 208, isFa));
+      setNavPopoverPos(computeDropdownPos(btn, openNavGroup === 'settings' ? 236 : 208, isFa));
     };
     update();
     window.addEventListener('resize', update);
@@ -538,6 +542,7 @@ export default function App() {
         setIsTuningMenuOpen(false);
         setOpenNavGroup(null);
         setIsSettingsOpen(false);
+        setIsUserGuideOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -1500,18 +1505,97 @@ export default function App() {
             <span>{t.navTutorial}</span>
           </button>
 
-          {/* Settings strictly remains the VERY LAST option in the header nav */}
-          <button
-            type="button"
-            onClick={() => {
-              setOpenNavGroup(null);
-              setIsSettingsOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border border-transparent text-slate-700 dark:text-slate-300 hover:text-[#DB2777] dark:hover:text-[#EC4899] hover:bg-slate-200/70 dark:hover:bg-white/8 transition-all whitespace-nowrap shrink-0"
-          >
-            <Settings className="w-3.5 h-3.5 shrink-0" />
-            <span>{t.settingsBtn}</span>
-          </button>
+          {/* Settings Dropdown strictly remains the VERY LAST option in the header nav */}
+          <div className="relative">
+            <button
+              ref={(el) => {
+                navButtonRefs.current.settings = el;
+              }}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openNavGroup === 'settings'}
+              onClick={() => {
+                setIsTuningMenuOpen(false);
+                setOpenNavGroup((cur) => {
+                  const next = cur === 'settings' ? null : 'settings';
+                  if (next) {
+                    setNavPopoverPos(computeDropdownPos(navButtonRefs.current.settings, 232, isFa));
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition-all whitespace-nowrap shrink-0 ${
+                openNavGroup === 'settings' || isSettingsOpen || isUserGuideOpen
+                  ? 'bg-gradient-to-r from-[#38BDF8]/18 to-[#EC4899]/16 border-[#38BDF8]/45 text-[#0369A1] dark:text-sky-300 neon-glow-subtle font-semibold'
+                  : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-[#DB2777] dark:hover:text-[#EC4899] hover:bg-slate-200/70 dark:hover:bg-white/8'
+              }`}
+            >
+              <Settings className={`w-3.5 h-3.5 shrink-0 ${openNavGroup === 'settings' || isSettingsOpen || isUserGuideOpen ? 'text-[#EC4899]' : ''}`} />
+              <span>{t.settingsBtn}</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-100 ${openNavGroup === 'settings' ? 'rotate-180' : ''}`} />
+            </button>
+            {typeof document !== 'undefined' &&
+              createPortal(
+                <AnimatePresence>
+                  {openNavGroup === 'settings' && (
+                    <motion.div
+                      ref={navPopoverRef}
+                      role="menu"
+                      initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                      transition={{ duration: 0.08 }}
+                      dir={isFa ? 'rtl' : 'ltr'}
+                      style={{
+                        position: 'fixed',
+                        top: navPopoverPos.top,
+                        left: navPopoverPos.left,
+                        width: navPopoverPos.width,
+                        zIndex: 9999,
+                      }}
+                      className="rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-300 dark:border-white/22 p-1.5 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.35)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)] space-y-1"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenNavGroup(null);
+                          setIsSettingsOpen(true);
+                        }}
+                        className="w-full text-start px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <Settings className="w-3.5 h-3.5 shrink-0 text-[#0284C7] dark:text-[#38BDF8]" />
+                          <span className="truncate">{isFa ? 'تنظیمات نرم‌افزار' : 'Settings'}</span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenNavGroup(null);
+                          setIsUserGuideOpen(true);
+                        }}
+                        className="w-full text-start px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#DB2777] dark:text-[#EC4899]" />
+                          <span className="truncate">{isFa ? 'راهنمای کامل نرم‌افزار' : 'User Guide'}</span>
+                        </span>
+                        <span
+                          dir="ltr"
+                          className="shrink-0 px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 border border-[#0284C7]/30 dark:border-[#38BDF8]/35 font-mono text-[10px] font-bold text-[#0369A1] dark:text-[#38BDF8]"
+                        >
+                          {APP_VERSION_LABEL}
+                        </span>
+                      </button>
+                    </motion.div>
+                  )}
+                </AnimatePresence>,
+                document.body
+              )}
+          </div>
         </nav>
       </header>
 
@@ -1945,6 +2029,16 @@ export default function App() {
         instrument={instrument}
         autoPlayOnClick={autoPlayOnClick}
         onChangeAutoPlayOnClick={setAutoPlayOnClick}
+        onOpenUserGuide={() => {
+          setIsSettingsOpen(false);
+          setIsUserGuideOpen(true);
+        }}
+      />
+
+      {/* Complete Searchable User Guide Modal */}
+      <UserGuideModal
+        isOpen={isUserGuideOpen}
+        onClose={() => setIsUserGuideOpen(false)}
       />
 
       {/* Visual Interactive Piano Tuning Lab & Custom Koron Modal */}

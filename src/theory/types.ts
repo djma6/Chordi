@@ -369,6 +369,8 @@ export interface AudioSettings {
   bufferSize: 64 | 128 | 256 | 512 | 1024;
   sampleRate: 44100 | 48000 | 96000;
   outputDeviceId: string;
+  asioDriverId?: string;
+  asioDriverName?: string;
   preferredMidiInputId: string;
   preferredMidiInputName: string;
   pianoVoice?: PianoVoiceMode;

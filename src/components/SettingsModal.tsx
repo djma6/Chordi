@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Database,
   Download,
   FolderOpen,
@@ -25,8 +26,11 @@ import { audioEngine } from '../audio/audioEngine.ts';
 import {
   connectMidiInput,
   disconnectMidiInput,
+  listAsioDrivers,
   listAudioOutputDevices,
   listMidiInputs,
+  selectAsioDriver,
+  type AsioDriverInfo,
   type AudioOutputDevice,
   type MidiInputPort,
   type RuntimeEnvironment,
@@ -61,6 +65,7 @@ interface SettingsModalProps {
   instrument: InstrumentType;
   autoPlayOnClick: boolean;
   onChangeAutoPlayOnClick: (enabled: boolean) => void;
+  onOpenUserGuide?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -86,12 +91,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   instrument,
   autoPlayOnClick,
   onChangeAutoPlayOnClick,
+  onOpenUserGuide,
 }) => {
   const { lang, setLang } = useLanguage();
   const isFa = lang === 'fa';
   const [midiInputs, setMidiInputs] = useState<MidiInputPort[]>([]);
   const [midiMsg, setMidiMsg] = useState<string | null>(null);
   const [audioOutputs, setAudioOutputs] = useState<AudioOutputDevice[]>([]);
+  const [asioDrivers, setAsioDrivers] = useState<AsioDriverInfo[]>([]);
+  const [asioScanning, setAsioScanning] = useState(false);
+  const [asioStatusMsg, setAsioStatusMsg] = useState<string | null>(null);
   const [latencyInfo, setLatencyInfo] = useState(() => audioEngine.getLatencyInfo());
   const [isUpdatingDb, setIsUpdatingDb] = useState(false);
   const [showBackupPathPrompt, setShowBackupPathPrompt] = useState(false);
@@ -106,7 +115,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setLatencyInfo(audioEngine.getLatencyInfo());
     void listAudioOutputDevices().then(setAudioOutputs);
     void listMidiInputs().then(setMidiInputs);
-  }, [isOpen, backupPathHint]);
+    if (runtimeEnv.isTauri) {
+      void listAsioDrivers().then(setAsioDrivers);
+    }
+  }, [isOpen, backupPathHint, runtimeEnv.isTauri]);
 
   const totalSongs = getMergedSongDatabase(chordDbState).length;
   const dbSizeKb = (getApproximateDbBytes(chordDbState) / 1024).toFixed(1);
@@ -147,6 +159,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     await audioEngine.configureLatencyProfile(next.driverMode, next.bufferSize, next.sampleRate);
     if (patch.outputDeviceId) {
       await audioEngine.setAudioOutputDevice(patch.outputDeviceId);
+    }
+    if (next.driverMode === 'asio-desktop' && next.asioDriverId && next.asioDriverName && runtimeEnv.isTauri) {
+      try {
+        await selectAsioDriver(next.asioDriverId, next.asioDriverName, next.bufferSize, next.sampleRate);
+      } catch {
+        // Ignore transient IPC failure
+      }
+    }
+    setLatencyInfo(audioEngine.getLatencyInfo());
+  };
+
+  const handleScanAsioDrivers = async () => {
+    setAsioScanning(true);
+    try {
+      const outputs = await listAudioOutputDevices();
+      setAudioOutputs(outputs);
+      if (!runtimeEnv.isTauri) {
+        setAsioStatusMsg(
+          isFa
+            ? 'در نسخه مرورگر، دسترسی مستقیم به رجیستری ASIO وجود ندارد؛ برای شناسایی و انتخاب تمام درایورهای ASIO نصب‌شده (Focusrite، Steinberg، ASIO4ALL و...) از نسخه دسکتاپ ویندوز استفاده کنید.'
+            : 'Browsers cannot query Windows ASIO drivers directly. Use the Windows desktop installer to detect and select installed ASIO drivers.'
+        );
+        return;
+      }
+      const drivers = await listAsioDrivers();
+      setAsioDrivers(drivers);
+      setAsioStatusMsg(
+        drivers.length > 0
+          ? isFa
+            ? `${drivers.length} درایور ASIO روی سیستم شناسایی شد.`
+            : `Found ${drivers.length} installed ASIO driver(s).`
+          : isFa
+          ? 'هیچ درایور ASIO روی سیستم پیدا نشد. درایور کارت صدای اکسترنال یا ASIO4ALL را نصب و دوباره اسکن کنید.'
+          : 'No ASIO drivers found in Windows registry. Install your interface driver or ASIO4ALL and scan again.'
+      );
+    } finally {
+      setAsioScanning(false);
+    }
+  };
+
+  const handleSelectAsioDriver = async (driverId: string) => {
+    if (!driverId) {
+      onUpdateAudioSettings({ asioDriverId: '', asioDriverName: '' });
+      setAsioStatusMsg(isFa ? 'درایور ASIO انتخابی پاک شد.' : 'Cleared ASIO driver selection.');
+      return;
+    }
+    const found = asioDrivers.find((d) => d.id === driverId);
+    const driverName = found?.name ?? driverId;
+    const patch: Partial<AudioSettings> = {
+      driverMode: 'asio-desktop',
+      asioDriverId: driverId,
+      asioDriverName: driverName,
+    };
+    onUpdateAudioSettings(patch);
+    await audioEngine.configureLatencyProfile('asio-desktop', audioSettings.bufferSize, audioSettings.sampleRate);
+    if (runtimeEnv.isTauri) {
+      try {
+        const res = await selectAsioDriver(
+          driverId,
+          driverName,
+          audioSettings.bufferSize,
+          audioSettings.sampleRate
+        );
+        setAsioStatusMsg(
+          res
+            ? isFa
+              ? `پروفایل ASIO برای «${res.driverName}» با بافر ${res.bufferSize} ذخیره و تنظیم کم‌تأخیر اعمال شد.`
+              : `Saved ASIO profile for "${res.driverName}" (buffer ${res.bufferSize}) and synced low-latency mode.`
+            : null
+        );
+      } catch (err) {
+        setAsioStatusMsg(isFa ? `خطا در انتخاب درایور: ${String(err)}` : `Driver error: ${String(err)}`);
+      }
     }
     setLatencyInfo(audioEngine.getLatencyInfo());
   };
@@ -211,14 +296,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="glass-btn p-2 rounded-xl text-slate-700 dark:text-slate-300"
-                aria-label={isFa ? 'بستن' : 'Close'}
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {onOpenUserGuide && (
+                  <button
+                    type="button"
+                    onClick={onOpenUserGuide}
+                    className="glass-btn px-3 py-1.5 rounded-xl text-xs font-semibold text-[#0369A1] dark:text-[#38BDF8] inline-flex items-center gap-1.5"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>{isFa ? 'راهنمای کامل' : 'User Guide'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="glass-btn p-2 rounded-xl text-slate-700 dark:text-slate-300"
+                  aria-label={isFa ? 'بستن' : 'Close'}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -581,10 +678,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
 
+                {/* Installed System ASIO Driver Detection & Selection */}
+                <div className="rounded-xl bg-white/80 dark:bg-black/40 border border-slate-200 dark:border-white/12 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                      {isFa ? 'درایور ASIO کارت صدای سیستم' : 'Installed System ASIO Driver'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={asioScanning}
+                      onClick={() => void handleScanAsioDrivers()}
+                      className="glass-btn px-2 py-1 rounded-lg text-[10px] font-semibold text-[#0369A1] dark:text-[#38BDF8] inline-flex items-center gap-1 disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${asioScanning ? 'animate-spin' : ''}`} />
+                      <span>{isFa ? 'اسکن درایورها' : 'Scan ASIO'}</span>
+                    </button>
+                  </div>
+
+                  {runtimeEnv.isTauri ? (
+                    <>
+                      <select
+                        aria-label={isFa ? 'انتخاب درایور ASIO نصب‌شده روی سیستم' : 'Select installed ASIO driver'}
+                        value={audioSettings.asioDriverId ?? ''}
+                        onChange={(e) => void handleSelectAsioDriver(e.target.value)}
+                        className="w-full bg-white dark:bg-black/55 border border-slate-300 dark:border-white/15 rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100 text-xs"
+                      >
+                        <option value="">
+                          {isFa
+                            ? asioDrivers.length > 0
+                              ? '— انتخاب درایور ASIO کارت صدا —'
+                              : 'درایور ASIO شناسایی نشد (اسکن کنید)'
+                            : asioDrivers.length > 0
+                            ? '— Select an installed ASIO driver —'
+                            : 'No ASIO drivers found (click Scan)'}
+                        </option>
+                        {asioDrivers.map((drv) => (
+                          <option key={drv.id} value={drv.id} title={drv.clsid || drv.description}>
+                            {drv.name}
+                          </option>
+                        ))}
+                      </select>
+                      {audioSettings.asioDriverName && (
+                        <p className="text-[10px] text-[#0369A1] dark:text-[#38BDF8] font-medium">
+                          {isFa
+                            ? `درایور انتخاب‌شده: ${audioSettings.asioDriverName}`
+                            : `Selected driver: ${audioSettings.asioDriverName}`}
+                        </p>
+                      )}
+                      <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {isFa
+                          ? 'تمام درایورهای ASIO نصب‌شده در رجیستری ویندوز (Focusrite، Steinberg، ASIO4ALL، RME و...) اینجا نمایش داده می‌شوند و پروفایل بافر کم‌تأخیر با انتخاب شما هماهنگ می‌شود. برای اتصال مستقیم باینری ASIO DLL نیاز به کامپایل همراه با Steinberg ASIO SDK است.'
+                          : 'Lists all ASIO drivers registered on Windows (Focusrite, Steinberg, ASIO4ALL, RME, etc.) and syncs the low-latency buffer profile. Direct Steinberg ASIO DLL audio callback hosting requires compiling with the proprietary ASIO SDK.'}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {isFa
+                        ? 'اسکن و انتخاب مستقیم درایورهای ASIO نصب‌شده روی کارت صدای اکسترنال در نسخه نصبی دسکتاپ ویندوز فعال می‌شود. در مرورگر می‌توانید خروجی کارت صدا را از منوی پایین انتخاب کنید.'
+                        : 'Scanning installed Windows ASIO drivers activates in the native desktop installer. In a browser, choose your interface output below.'}
+                    </p>
+                  )}
+
+                  {asioStatusMsg && (
+                    <p className="text-[11px] text-[#DB2777] dark:text-[#F472B6] leading-relaxed">
+                      {asioStatusMsg}
+                    </p>
+                  )}
+                </div>
+
                 <label className="block">
-                  <span className="text-slate-600 dark:text-slate-400 mb-1 block">
-                    {isFa ? 'خروجی کارت صدا' : 'Audio Output Device'}
-                  </span>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      {isFa ? 'خروجی کارت صدا' : 'Audio Output Device'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void listAudioOutputDevices().then(setAudioOutputs)}
+                      className="text-[10px] text-[#0369A1] dark:text-[#38BDF8] hover:underline inline-flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      <span>{isFa ? 'به‌روزرسانی لیست' : 'Refresh'}</span>
+                    </button>
+                  </div>
                   <select
                     value={audioSettings.outputDeviceId}
                     onChange={(e) =>
@@ -611,13 +786,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : `${latencyInfo.bufferLatencyMs} ms (${latencyInfo.sampleRate / 1000} kHz)`}
                   </span>
                 </div>
-                {!runtimeEnv.isTauri && (
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400/90 leading-relaxed">
-                    {isFa
-                      ? 'اتصال مستقیم سخت‌افزاری کارت صدا در نسخه نصبی دسکتاپ کوردی فعال می‌شود.'
-                      : 'Direct hardware ASIO drivers activate in the native Chordi desktop build.'}
-                  </p>
-                )}
               </section>
 
               {/* 4. Full Backup & Restore */}
